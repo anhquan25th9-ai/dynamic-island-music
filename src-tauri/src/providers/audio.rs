@@ -9,7 +9,7 @@ use tracing::{error, warn};
 use crate::providers::ProviderError;
 
 enum AudioCommand {
-    PlayBytes(Vec<u8>),
+    PlayBytes(Vec<u8>, mpsc::SyncSender<Result<(), String>>),
     Pause,
     Resume,
     Stop,
@@ -18,7 +18,8 @@ enum AudioCommand {
 }
 
 /// Low-latency native Rust audio playback engine powered by `rodio` + `symphonia`.
-/// Runs on a dedicated OS thread so audio decoding never blocks Tokio or UI threads.
+/// Runs on a dedicated OS thread so audio decoding never blocks Tokio or UI threads,
+/// and reports decode errors synchronously back to the caller.
 pub struct AudioEngine {
     tx: mpsc::Sender<AudioCommand>,
     is_playing: Arc<AtomicBool>,
@@ -56,7 +57,7 @@ impl AudioEngine {
                 loop {
                     match rx.recv_timeout(Duration::from_millis(100)) {
                         Ok(cmd) => match cmd {
-                            AudioCommand::PlayBytes(bytes) => {
+                            AudioCommand::PlayBytes(bytes, reply) => {
                                 sink.stop();
                                 accumulated_ms = 0;
                                 pos_atomic.store(0, Ordering::Relaxed);
@@ -66,10 +67,13 @@ impl AudioEngine {
                                         sink.play();
                                         play_started_at = Some(Instant::now());
                                         playing_flag.store(true, Ordering::Relaxed);
+                                        let _ = reply.send(Ok(()));
                                     }
                                     Err(err) => {
-                                        warn!("Failed to decode audio stream: {}", err);
+                                        let msg = format!("Audio decode failed: {}", err);
+                                        warn!("{}", msg);
                                         playing_flag.store(false, Ordering::Relaxed);
+                                        let _ = reply.send(Err(msg));
                                     }
                                 }
                             }
@@ -132,9 +136,16 @@ impl AudioEngine {
     }
 
     pub fn play_bytes(&self, bytes: Vec<u8>) -> Result<(), ProviderError> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.tx
-            .send(AudioCommand::PlayBytes(bytes))
-            .map_err(|e| ProviderError::Audio(e.to_string()))
+            .send(AudioCommand::PlayBytes(bytes, reply_tx))
+            .map_err(|e| ProviderError::Audio(e.to_string()))?;
+
+        match reply_rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(msg)) => Err(ProviderError::Audio(msg)),
+            Err(_) => Err(ProviderError::Audio("Audio engine timed out decoding stream".to_string())),
+        }
     }
 
     pub fn pause(&self) -> Result<(), ProviderError> {

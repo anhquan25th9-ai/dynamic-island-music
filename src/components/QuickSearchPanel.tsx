@@ -78,11 +78,13 @@ export const QuickSearchPanel: React.FC<QuickSearchPanelProps> = ({
     soundcloud: [],
   });
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = query.trim();
     if (!q) return;
+    setSearchError(null);
 
     if (!isTauriRuntime()) {
       const lower = q.toLowerCase();
@@ -103,6 +105,11 @@ export const QuickSearchPanel: React.FC<QuickSearchPanelProps> = ({
     try {
       const res = await ipc.searchAll(q);
       setResults(res);
+      if (res.spotify.length === 0 && res.soundcloud.length === 0) {
+        setSearchError("No tracks found. Try another keyword.");
+      }
+    } catch (err) {
+      setSearchError(String(err));
     } finally {
       setSearching(false);
     }
@@ -140,7 +147,11 @@ export const QuickSearchPanel: React.FC<QuickSearchPanelProps> = ({
       </form>
 
       <div className="flex-1 overflow-y-auto space-y-1 pr-1">
-        {combined.length === 0 ? (
+        {searchError ? (
+          <p className="text-[11px] text-amber-400 text-center py-8">
+            {searchError}
+          </p>
+        ) : combined.length === 0 ? (
           <p className="text-[11px] text-zinc-500 text-center py-8">
             Type a track or artist name to search both platforms simultaneously.
           </p>

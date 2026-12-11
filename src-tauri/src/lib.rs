@@ -302,6 +302,15 @@ pub fn run() {
             UnifiedPlayer::spawn_background_poller(handle.clone());
             shortcuts::register_media_shortcuts(&handle);
 
+            // Auto-connect SoundCloud public client_id on startup so Search & Play work immediately
+            let sc_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let player = sc_handle.state::<UnifiedPlayer>();
+                if player.soundcloud.ensure_client_id().await.is_ok() {
+                    let _ = player.refresh_from_active_provider(&sc_handle).await;
+                }
+            });
+
             info!("Dynamic Island Music initialized");
             Ok(())
         })

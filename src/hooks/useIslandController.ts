@@ -181,8 +181,12 @@ export function useIslandController() {
       setPlayerState((p) => ({ ...p, is_playing: !p.is_playing }));
       return;
     }
-    const next = await ipc.togglePlay();
-    setPlayerState(next);
+    try {
+      const next = await ipc.togglePlay();
+      setPlayerState(next);
+    } catch (err) {
+      setPlayerState((p) => ({ ...p, error: String(err) }));
+    }
   }, []);
 
   const nextTrack = useCallback(async () => {
@@ -196,8 +200,12 @@ export function useIslandController() {
       triggerTrackPeek();
       return;
     }
-    const next = await ipc.nextTrack();
-    setPlayerState(next);
+    try {
+      const next = await ipc.nextTrack();
+      setPlayerState(next);
+    } catch (err) {
+      setPlayerState((p) => ({ ...p, error: String(err) }));
+    }
   }, [triggerTrackPeek]);
 
   const prevTrack = useCallback(async () => {
@@ -211,8 +219,12 @@ export function useIslandController() {
       triggerTrackPeek();
       return;
     }
-    const next = await ipc.prevTrack();
-    setPlayerState(next);
+    try {
+      const next = await ipc.prevTrack();
+      setPlayerState(next);
+    } catch (err) {
+      setPlayerState((p) => ({ ...p, error: String(err) }));
+    }
   }, [triggerTrackPeek]);
 
   const seek = useCallback(async (positionMs: number) => {
@@ -279,8 +291,16 @@ export function useIslandController() {
         triggerTrackPeek();
         return;
       }
-      const next = await ipc.playTrack(track);
-      setPlayerState(next);
+      try {
+        const next = await ipc.playTrack(track);
+        setPlayerState(next);
+      } catch (err) {
+        setPlayerState((p) => ({
+          ...p,
+          is_playing: false,
+          error: String(err),
+        }));
+      }
     },
     [triggerTrackPeek]
   );
@@ -300,8 +320,12 @@ export function useIslandController() {
       });
       return;
     }
-    const next = await ipc.smartFallbackSwitch();
-    setPlayerState(next);
+    try {
+      const next = await ipc.smartFallbackSwitch();
+      setPlayerState(next);
+    } catch (err) {
+      setPlayerState((p) => ({ ...p, error: String(err) }));
+    }
   }, []);
 
   return {

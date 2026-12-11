@@ -227,20 +227,38 @@ impl SoundCloudProvider {
             return None;
         }
 
-        let mut combined = Vec::with_capacity(2 * 1024 * 1024);
-        for seg_url in segment_urls {
-            if let Ok(resp) = self.http.get(&seg_url).send().await {
-                if let Ok(chunk) = resp.bytes().await {
-                    combined.extend_from_slice(&chunk);
-                }
-            }
+        // Download HLS segments concurrently (up to 8 parallel fetches) while preserving order
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(8));
+        let mut join_set = tokio::task::JoinSet::new();
+
+        for (idx, seg_url) in segment_urls.into_iter().enumerate() {
+            let client = self.http.clone();
+            let sem = Arc::clone(&semaphore);
+            join_set.spawn(async move {
+                let _permit = sem.acquire().await.ok()?;
+                let bytes = client.get(&seg_url).send().await.ok()?.bytes().await.ok()?;
+                Some((idx, bytes))
+            });
         }
 
-        if combined.is_empty() {
-            None
-        } else {
-            Some(combined)
+        let mut ordered: Vec<(usize, Vec<u8>)> = Vec::new();
+        while let Some(res) = join_set.join_next().await {
+            if let Ok(Some((idx, bytes))) = res {
+                ordered.push((idx, bytes.to_vec()));
+            }
         }
+        ordered.sort_by_key(|(idx, _)| *idx);
+
+        let total_len: usize = ordered.iter().map(|(_, b)| b.len()).sum();
+        if total_len == 0 {
+            return None;
+        }
+
+        let mut combined = Vec::with_capacity(total_len);
+        for (_, chunk) in ordered {
+            combined.extend_from_slice(&chunk);
+        }
+        Some(combined)
     }
 
     fn map_sc_track(item: ScTrack) -> Track {

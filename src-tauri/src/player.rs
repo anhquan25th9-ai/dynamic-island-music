@@ -8,8 +8,35 @@ use crate::ipc::{AuthStatus, MusicSource, PlayerState, QueueState, SearchResults
 use crate::providers::audio::AudioEngine;
 use crate::providers::soundcloud::SoundCloudProvider;
 use crate::providers::spotify::SpotifyProvider;
-use crate::providers::MusicProvider;
+use crate::providers::{MusicProvider, ProviderError};
 use crate::sync::matcher::{find_best_match, normalize_title};
+
+#[cfg(target_os = "windows")]
+fn send_system_media_key(vk: u8) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
+    }
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    unsafe {
+        keybd_event(vk, 0, 0, 0);
+        keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn send_system_media_key(_vk: u8) {}
+
+const VK_MEDIA_NEXT_TRACK: u8 = 0xB0;
+const VK_MEDIA_PREV_TRACK: u8 = 0xB1;
+const VK_MEDIA_PLAY_PAUSE: u8 = 0xB3;
+
+fn is_spotify_free_or_no_device(err: &ProviderError) -> bool {
+    matches!(
+        err,
+        ProviderError::Api { status: 403, .. } | ProviderError::NoActiveDevice
+    )
+}
 
 pub struct UnifiedPlayer {
     pub state: Arc<Mutex<PlayerState>>,
@@ -107,11 +134,20 @@ impl UnifiedPlayer {
     pub async fn toggle_play(&self, app: &AppHandle) -> Result<PlayerState, String> {
         let active_source = self.state.lock().await.active_source;
         let provider = self.provider_for(active_source);
-        let new_playing = provider.toggle_play().await.map_err(|e| e.to_string())?;
-        {
-            let mut guard = self.state.lock().await;
-            guard.is_playing = new_playing;
-            guard.error = None;
+        match provider.toggle_play().await {
+            Ok(new_playing) => {
+                let mut guard = self.state.lock().await;
+                guard.is_playing = new_playing;
+                guard.error = None;
+            }
+            Err(err) if active_source == MusicSource::Spotify && is_spotify_free_or_no_device(&err) => {
+                // Seamless Spotify Free fallback: trigger OS hardware media Play/Pause key
+                send_system_media_key(VK_MEDIA_PLAY_PAUSE);
+                let mut guard = self.state.lock().await;
+                guard.is_playing = !guard.is_playing;
+                guard.error = None;
+            }
+            Err(err) => return Err(err.to_string()),
         }
         Ok(self.emit_state(app).await)
     }
@@ -119,7 +155,13 @@ impl UnifiedPlayer {
     pub async fn next_track(&self, app: &AppHandle) -> Result<PlayerState, String> {
         let active_source = self.state.lock().await.active_source;
         let provider = self.provider_for(active_source);
-        provider.next_track().await.map_err(|e| e.to_string())?;
+        match provider.next_track().await {
+            Ok(()) => {}
+            Err(err) if active_source == MusicSource::Spotify && is_spotify_free_or_no_device(&err) => {
+                send_system_media_key(VK_MEDIA_NEXT_TRACK);
+            }
+            Err(err) => return Err(err.to_string()),
+        }
         tokio::time::sleep(Duration::from_millis(250)).await;
         self.refresh_from_active_provider(app).await
     }
@@ -127,7 +169,13 @@ impl UnifiedPlayer {
     pub async fn prev_track(&self, app: &AppHandle) -> Result<PlayerState, String> {
         let active_source = self.state.lock().await.active_source;
         let provider = self.provider_for(active_source);
-        provider.prev_track().await.map_err(|e| e.to_string())?;
+        match provider.prev_track().await {
+            Ok(()) => {}
+            Err(err) if active_source == MusicSource::Spotify && is_spotify_free_or_no_device(&err) => {
+                send_system_media_key(VK_MEDIA_PREV_TRACK);
+            }
+            Err(err) => return Err(err.to_string()),
+        }
         tokio::time::sleep(Duration::from_millis(250)).await;
         self.refresh_from_active_provider(app).await
     }
@@ -173,15 +221,26 @@ impl UnifiedPlayer {
             guard.active_source = MusicSource::Soundcloud;
             guard.track = Some(track.clone());
             guard.progress_ms = 0;
+            guard.is_playing = false;
             guard.error = None;
         }
-        self.soundcloud
-            .play_track(track)
-            .await
-            .map_err(|e| e.to_string())?;
+        // Emit immediately so UI displays the selected track while audio buffers (~1s)
+        let _ = self.emit_state(app).await;
+
+        if let Err(err) = self.soundcloud.play_track(track).await {
+            let msg = err.to_string();
+            {
+                let mut guard = self.state.lock().await;
+                guard.is_playing = false;
+                guard.error = Some(msg.clone());
+            }
+            let _ = self.emit_state(app).await;
+            return Err(msg);
+        }
         {
             let mut guard = self.state.lock().await;
             guard.is_playing = true;
+            guard.error = None;
         }
         Ok(self.emit_state(app).await)
     }
@@ -190,19 +249,37 @@ impl UnifiedPlayer {
         match track.source {
             MusicSource::Soundcloud => self.play_soundcloud_track(app, track).await,
             MusicSource::Spotify => {
-                self.spotify
-                    .play_track_id(&track.id)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                {
-                    let mut guard = self.state.lock().await;
-                    guard.active_source = MusicSource::Spotify;
-                    guard.track = Some(track);
-                    guard.progress_ms = 0;
-                    guard.is_playing = true;
-                    guard.error = None;
+                match self.spotify.play_track_id(&track.id).await {
+                    Ok(()) => {
+                        {
+                            let mut guard = self.state.lock().await;
+                            guard.active_source = MusicSource::Spotify;
+                            guard.track = Some(track);
+                            guard.progress_ms = 0;
+                            guard.is_playing = true;
+                            guard.error = None;
+                        }
+                        Ok(self.emit_state(app).await)
+                    }
+                    Err(err) if is_spotify_free_or_no_device(&err) => {
+                        // Spotify Free cannot start playback via Spotify Connect:
+                        // automatically find and play the matching track on SoundCloud!
+                        let query = format!("{} {}", normalize_title(&track.title), track.artist);
+                        let candidates = self
+                            .soundcloud
+                            .search_tracks(&query, 6)
+                            .await
+                            .map_err(|e| format!("SoundCloud fallback failed: {}", e))?;
+                        let matched = find_best_match(&track, &candidates)
+                            .map(|m| m.track.clone())
+                            .or_else(|| candidates.into_iter().next())
+                            .ok_or_else(|| {
+                                "Spotify Free requires Premium; no SoundCloud match found".to_string()
+                            })?;
+                        self.play_soundcloud_track(app, matched).await
+                    }
+                    Err(err) => Err(err.to_string()),
                 }
-                Ok(self.emit_state(app).await)
             }
         }
     }
