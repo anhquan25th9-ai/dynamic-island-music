@@ -4,10 +4,14 @@ use keyring::Entry;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::{Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use url::Url;
+
+static ACTIVE_OAUTH_CANCEL: OnceLock<StdMutex<Option<oneshot::Sender<()>>>> = OnceLock::new();
 
 use crate::providers::ProviderError;
 
@@ -80,16 +84,33 @@ pub async fn wait_for_oauth_callback(
     expected_state: &str,
     timeout_secs: u64,
 ) -> Result<String, ProviderError> {
+    // Cancel any previous pending OAuth listener so port is freed immediately
+    let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+    {
+        let lock = ACTIVE_OAUTH_CANCEL.get_or_init(|| StdMutex::new(None));
+        if let Ok(mut guard) = lock.lock() {
+            if let Some(prev) = guard.take() {
+                let _ = prev.send(());
+            }
+            *guard = Some(cancel_tx);
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
     let addr = format!("127.0.0.1:{}", port);
     let listener = TcpListener::bind(&addr)
         .await
         .map_err(|e| ProviderError::Auth(format!("Failed to bind OAuth callback {}: {}", addr, e)))?;
 
     let accept_future = async {
-        let (mut socket, _) = listener
-            .accept()
-            .await
-            .map_err(|e| ProviderError::Auth(format!("OAuth accept failed: {}", e)))?;
+        let (mut socket, _) = tokio::select! {
+            res = listener.accept() => {
+                res.map_err(|e| ProviderError::Auth(format!("OAuth accept failed: {}", e)))?
+            }
+            _ = &mut cancel_rx => {
+                return Err(ProviderError::Auth("Replaced by a newer login attempt".to_string()));
+            }
+        };
 
         let mut buf = [0u8; 4096];
         let n = socket

@@ -546,8 +546,10 @@ impl MusicProvider for SpotifyProvider {
 fn open_external_url(url: &str) -> Result<(), ProviderError> {
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
+        // Use rundll32 directly instead of `cmd /C start` so `&` query separators in OAuth URLs
+        // are never split or truncated by cmd.exe.
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
             .spawn()
             .map_err(|e| ProviderError::Auth(format!("Failed to open browser: {}", e)))?;
     }
