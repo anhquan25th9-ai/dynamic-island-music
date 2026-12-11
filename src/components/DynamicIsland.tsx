@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useIslandController } from "../hooks/useIslandController";
 import { extractDominantColor } from "../utils/dominantColor";
+import { BLUR, SCALE, SPRING, TRANSITION } from "../utils/motionTokens";
 import { AudioVisualizer } from "./AudioVisualizer";
 import { AuthPanel } from "./AuthPanel";
 import {
@@ -29,13 +30,6 @@ import { SyncDrawer } from "./SyncDrawer";
 
 type DrawerMode = "none" | "lyrics" | "search" | "queue" | "sync" | "auth";
 
-const SPRING = {
-  type: "spring" as const,
-  stiffness: 420,
-  damping: 32,
-  mass: 0.8,
-};
-
 function formatTime(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const min = Math.floor(totalSec / 60);
@@ -57,6 +51,18 @@ function formatDateLabel(date: Date): string {
   const m = (date.getMonth() + 1).toString().padStart(2, "0");
   return `${days[date.getDay()]}, ${d}/${m}/${date.getFullYear()}`;
 }
+
+const DRAWER_BUTTONS: Array<{
+  id: Exclude<DrawerMode, "none">;
+  label: string;
+  Icon: React.FC<{ className?: string }>;
+}> = [
+  { id: "lyrics", label: "Synced Lyrics", Icon: LyricsIcon },
+  { id: "search", label: "Quick Search", Icon: SearchIcon },
+  { id: "queue", label: "Up Next Queue", Icon: QueueIcon },
+  { id: "sync", label: "Cross-Platform Sync", Icon: SyncIcon },
+  { id: "auth", label: "Connect Accounts", Icon: SettingsIcon },
+];
 
 export const DynamicIsland: React.FC = () => {
   const {
@@ -95,13 +101,13 @@ export const DynamicIsland: React.FC = () => {
   const pillRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const isExpanded = !forceCollapsed && (isHovered || isPeeking || drawer !== "none");
+  const isExpanded =
+    !forceCollapsed && (isHovered || isPeeking || drawer !== "none");
   const track = playerState.track;
   const isSpotify = playerState.active_source === "spotify";
   const activeCoverUrl =
     (track?.id ? customAvatars[track.id] : undefined) ?? track?.cover_url ?? null;
 
-  // Live 1-second desktop clock & date
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(id);
@@ -119,7 +125,7 @@ export const DynamicIsland: React.FC = () => {
         try {
           localStorage.setItem("island_custom_avatars", JSON.stringify(next));
         } catch {
-          // ignore quota error
+          // ignore storage quota errors
         }
         return next;
       });
@@ -135,7 +141,6 @@ export const DynamicIsland: React.FC = () => {
     setForceCollapsed(true);
   };
 
-  // Collapse when clicking outside the pill or pressing Escape
   useEffect(() => {
     const handlePointerDown = (e: PointerEvent) => {
       if (pillRef.current && !pillRef.current.contains(e.target as Node)) {
@@ -160,21 +165,18 @@ export const DynamicIsland: React.FC = () => {
     };
   }, [setIsHovered]);
 
-  // Extract dominant color from album cover for ambient border glow
   useEffect(() => {
     let active = true;
-    void extractDominantColor(
-      activeCoverUrl,
-      playerState.active_source
-    ).then((rgb) => {
-      if (active) setAccentRgb(rgb);
-    });
+    void extractDominantColor(activeCoverUrl, playerState.active_source).then(
+      (rgb) => {
+        if (active) setAccentRgb(rgb);
+      }
+    );
     return () => {
       active = false;
     };
   }, [activeCoverUrl, playerState.active_source]);
 
-  // Continuously sync exact DOM pill bounds to Rust click-through hit tester
   useEffect(() => {
     const el = pillRef.current;
     if (!el) return;
@@ -195,8 +197,8 @@ export const DynamicIsland: React.FC = () => {
     return () => observer.disconnect();
   }, [reportBounds, isExpanded, drawer]);
 
-  const targetWidth = isExpanded ? 430 : 265;
-  const targetHeight = !isExpanded ? 36 : drawer === "none" ? 176 : 392;
+  const targetWidth = isExpanded ? 436 : 268;
+  const targetHeight = !isExpanded ? 38 : drawer === "none" ? 182 : 398;
   const targetRadius = isExpanded ? 28 : 999;
 
   const duration = track?.duration_ms ?? 0;
@@ -206,11 +208,15 @@ export const DynamicIsland: React.FC = () => {
   const handleSeekClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!duration) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const ratio = Math.min(
+      1,
+      Math.max(0, (e.clientX - rect.left) / rect.width)
+    );
     void seek(ratio * duration);
   };
 
-  const titleText = track?.title ?? (isSpotify ? "Spotify Ready" : "SoundCloud Ready");
+  const titleText =
+    track?.title ?? (isSpotify ? "Spotify Ready" : "SoundCloud Ready");
   const artistText =
     track?.artist ??
     (playerState.spotify_connected || playerState.soundcloud_connected
@@ -236,19 +242,19 @@ export const DynamicIsland: React.FC = () => {
           height: targetHeight,
           borderRadius: targetRadius,
         }}
-        transition={SPRING}
+        transition={SPRING.morph}
         style={{
           boxShadow: isExpanded
-            ? `0 18px 42px -12px rgba(0,0,0,0.85), 0 0 28px -4px rgba(${accentRgb}, 0.42), inset 0 0 0 1px rgba(${accentRgb}, 0.28)`
-            : `0 8px 24px -6px rgba(0,0,0,0.8), 0 0 16px -4px rgba(${accentRgb}, 0.35), inset 0 0 0 1px rgba(255,255,255,0.1)`,
+            ? `0 22px 48px -12px rgba(0,0,0,0.9), 0 0 32px -6px rgba(${accentRgb}, 0.44), inset 0 1px 0 rgba(255,255,255,0.16), inset 0 0 0 1px rgba(${accentRgb}, 0.28)`
+            : `0 10px 26px -6px rgba(0,0,0,0.85), 0 0 18px -4px rgba(${accentRgb}, 0.36), inset 0 1px 0 rgba(255,255,255,0.14), inset 0 0 0 1px rgba(255,255,255,0.08)`,
         }}
-        className="pointer-events-auto relative overflow-hidden bg-island-bg/95 backdrop-blur-2xl text-white"
+        className="pointer-events-auto relative overflow-hidden bg-[#09090c]/95 backdrop-blur-2xl text-white"
       >
-        {/* Subtle ambient radial gradient wash */}
+        {/* Obsidian glass specular top rim & dominant color radial wash */}
         <div
-          className="pointer-events-none absolute inset-0 opacity-20 transition-colors duration-700"
+          className="pointer-events-none absolute inset-0 opacity-25 transition-colors duration-700"
           style={{
-            background: `radial-gradient(circle at 20% 0%, rgba(${accentRgb}, 0.65), transparent 65%)`,
+            background: `radial-gradient(ellipse at 18% 0%, rgba(${accentRgb}, 0.7), transparent 62%), linear-gradient(180deg, rgba(255,255,255,0.08) 0%, transparent 28%)`,
           }}
         />
 
@@ -257,15 +263,19 @@ export const DynamicIsland: React.FC = () => {
             /* ==================== COMPACT (IDLE) STATE ==================== */
             <motion.div
               key="compact"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.14 }}
+              initial={{ opacity: 0, filter: BLUR.icon }}
+              animate={{ opacity: 1, filter: BLUR.none }}
+              exit={{
+                opacity: 0,
+                filter: BLUR.icon,
+                transition: TRANSITION.panelOut,
+              }}
+              transition={TRANSITION.fade}
               className="relative z-10 h-full w-full px-2.5 flex items-center justify-between gap-2"
             >
-              {/* Rotating mini thumbnail */}
+              {/* Rotating mini music avatar */}
               <div
-                className={`w-6 h-6 rounded-full overflow-hidden shrink-0 bg-zinc-800 border border-white/15 flex items-center justify-center ${
+                className={`w-6 h-6 rounded-full overflow-hidden shrink-0 bg-zinc-800 ring-1 ring-white/20 flex items-center justify-center ${
                   playerState.is_playing ? "animate-spin-slow" : ""
                 }`}
               >
@@ -283,23 +293,23 @@ export const DynamicIsland: React.FC = () => {
               {/* Marquee track title */}
               <div className="flex-1 min-w-0 overflow-hidden">
                 {needsMarquee ? (
-                  <div className="flex whitespace-nowrap animate-marquee text-[11px] font-medium text-zinc-100">
+                  <div className="flex whitespace-nowrap animate-marquee text-[11px] font-medium tracking-[-0.01em] text-zinc-100">
                     <span className="pr-6">{titleText}</span>
                     <span className="pr-6">{titleText}</span>
                   </div>
                 ) : (
-                  <p className="truncate text-[11px] font-medium text-zinc-100 text-center">
+                  <p className="truncate text-[11px] font-medium tracking-[-0.01em] text-zinc-100 text-center">
                     {titleText}
                   </p>
                 )}
               </div>
 
-              {/* Compact live clock */}
-              <span className="text-[10px] font-mono text-zinc-300 tabular-nums shrink-0 pl-1 border-l border-white/10">
+              {/* Live clock */}
+              <span className="text-[10px] font-mono text-zinc-300 tabular-nums shrink-0 pl-1.5 border-l border-white/10">
                 {formatClock(now)}
               </span>
 
-              {/* Mini reactive visualizer */}
+              {/* Reactive mini visualizer */}
               <AudioVisualizer
                 isPlaying={playerState.is_playing}
                 accentRgb={accentRgb}
@@ -309,27 +319,35 @@ export const DynamicIsland: React.FC = () => {
             /* ==================== EXPANDED & DRAWER STATE ==================== */
             <motion.div
               key="expanded"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.16 }}
+              initial={{ opacity: 0, filter: BLUR.icon }}
+              animate={{ opacity: 1, filter: BLUR.none }}
+              exit={{
+                opacity: 0,
+                filter: BLUR.icon,
+                transition: TRANSITION.panelOut,
+              }}
+              transition={TRANSITION.fade}
               className="relative z-10 h-full w-full p-3.5 flex flex-col justify-between"
             >
-              {/* Top Status Bar: Live Clock & Date + Source Badge */}
+              {/* Top Status Bar: Live Clock & Date + Source Switcher Badge */}
               <div className="flex items-center justify-between mb-2 text-[10px] text-zinc-400">
                 <div className="flex items-center gap-1.5 font-mono tabular-nums">
-                  <span className="text-zinc-100 font-semibold">
+                  <span className="text-zinc-100 font-semibold tracking-tight">
                     {formatClock(now, true)}
                   </span>
                   <span className="text-zinc-600">•</span>
-                  <span>{formatDateLabel(now)}</span>
+                  <span className="text-zinc-400">{formatDateLabel(now)}</span>
                 </div>
-                <button
+
+                <motion.button
+                  whileTap={{ scale: SCALE.press }}
+                  transition={SPRING.press}
                   onClick={() =>
                     void switchSource(isSpotify ? "soundcloud" : "spotify")
                   }
+                  aria-label={`Switch source to ${isSpotify ? "SoundCloud" : "Spotify"}`}
                   title={`Switch to ${isSpotify ? "SoundCloud" : "Spotify"}`}
-                  className={`shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold transition border ${
+                  className={`shrink-0 flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold transition-colors duration-200 border ${
                     isSpotify
                       ? "bg-spotify/15 text-spotify border-spotify/30 hover:bg-spotify/25"
                       : "bg-soundcloud/15 text-soundcloud border-soundcloud/30 hover:bg-soundcloud/25"
@@ -346,7 +364,7 @@ export const DynamicIsland: React.FC = () => {
                       <span>SoundCloud</span>
                     </>
                   )}
-                </button>
+                </motion.button>
               </div>
 
               {/* Track Row: Clickable Music Avatar + Metadata */}
@@ -358,31 +376,34 @@ export const DynamicIsland: React.FC = () => {
                   onChange={handleAvatarUpload}
                   className="hidden"
                 />
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: SCALE.press }}
+                  transition={SPRING.press}
                   onClick={() => fileInputRef.current?.click()}
+                  aria-label="Customize track avatar"
                   title="Click to customize track avatar"
-                  className="group relative w-14 h-14 rounded-2xl overflow-hidden shrink-0 bg-zinc-900 border border-white/15 flex items-center justify-center shadow-lg"
+                  className="group relative w-14 h-14 rounded-2xl overflow-hidden shrink-0 bg-zinc-900 ring-1 ring-white/15 flex items-center justify-center shadow-lg"
                   style={{
-                    boxShadow: `0 6px 20px -4px rgba(${accentRgb}, 0.4)`,
+                    boxShadow: `0 8px 24px -6px rgba(${accentRgb}, 0.45)`,
                   }}
                 >
                   {activeCoverUrl ? (
                     <img
                       src={activeCoverUrl}
                       alt={titleText}
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                     />
                   ) : (
                     <MusicNoteIcon className="w-6 h-6 text-zinc-500" />
                   )}
-                  <span className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-[9px] font-semibold text-white">
+                  <span className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-center justify-center text-[9px] font-semibold tracking-wide text-white">
                     Đổi ảnh
                   </span>
-                </button>
+                </motion.button>
 
                 <div className="flex-1 min-w-0">
-                  <p className="truncate text-sm font-semibold text-white leading-tight">
+                  <p className="truncate text-[14px] font-semibold tracking-[-0.015em] text-white leading-snug">
                     {titleText}
                   </p>
                   <p className="truncate text-xs text-zinc-400 mt-0.5">
@@ -390,28 +411,44 @@ export const DynamicIsland: React.FC = () => {
                   </p>
 
                   {playerState.error && (
-                    <p className="truncate text-[10px] text-rose-400 mt-0.5">
+                    <p
+                      className="truncate text-[10px] text-rose-400 mt-0.5"
+                      title={playerState.error}
+                    >
                       {playerState.error}
                     </p>
                   )}
                 </div>
               </div>
 
-              {/* Progress / Seek Bar */}
+              {/* Progress / Interactive Seek Bar with spring.progress */}
               <div className="mt-2.5 space-y-1">
                 <div
                   onClick={handleSeekClick}
-                  className="group relative h-1.5 w-full rounded-full bg-white/10 cursor-pointer overflow-hidden"
+                  role="slider"
+                  aria-label="Track progress"
+                  aria-valuemin={0}
+                  aria-valuemax={duration}
+                  aria-valuenow={playerState.progress_ms}
+                  className="group relative h-2 w-full flex items-center cursor-pointer"
                 >
-                  <div
-                    className="h-full rounded-full transition-all duration-300"
-                    style={{
-                      width: `${progressPct}%`,
-                      backgroundColor: `rgb(${accentRgb})`,
-                    }}
+                  <div className="h-1 group-hover:h-1.5 transition-[height] duration-150 w-full rounded-full bg-white/10 overflow-hidden">
+                    <motion.div
+                      className="h-full rounded-full"
+                      animate={{ width: `${progressPct}%` }}
+                      transition={SPRING.progress}
+                      style={{
+                        backgroundColor: `rgb(${accentRgb})`,
+                      }}
+                    />
+                  </div>
+                  <motion.div
+                    className="w-2.5 h-2.5 rounded-full bg-white shadow-md opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute -ml-1.5 pointer-events-none"
+                    animate={{ left: `${progressPct}%` }}
+                    transition={SPRING.progress}
                   />
                 </div>
-                <div className="flex items-center justify-between text-[10px] font-mono text-zinc-500">
+                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-zinc-500">
                   <span>{formatTime(playerState.progress_ms)}</span>
                   <span>{formatTime(duration)}</span>
                 </div>
@@ -421,197 +458,311 @@ export const DynamicIsland: React.FC = () => {
               <div className="mt-1 flex items-center justify-between">
                 {/* Left: Like, Smart Fallback & Volume */}
                 <div className="relative flex items-center gap-0.5">
-                  <button
+                  <motion.button
+                    whileTap={{ scale: SCALE.press }}
+                    transition={SPRING.press}
                     onClick={() => void toggleLike()}
-                    className={`p-1.5 rounded-full transition ${
+                    aria-label={
+                      playerState.is_liked ? "Remove Like" : "Like Track"
+                    }
+                    title={playerState.is_liked ? "Remove Like" : "Like Track"}
+                    className={`p-1.5 rounded-full transition-colors duration-150 ${
                       playerState.is_liked
-                        ? "text-rose-500 hover:bg-rose-500/10"
+                        ? "text-rose-500 hover:bg-rose-500/15"
                         : "text-zinc-400 hover:text-white hover:bg-white/10"
                     }`}
-                    title={playerState.is_liked ? "Remove Like" : "Like Track"}
                   >
-                    <HeartIcon
-                      className="w-3.5 h-3.5"
-                      filled={playerState.is_liked}
-                    />
-                  </button>
-                  <button
+                    <motion.span
+                      key={playerState.is_liked ? "liked" : "unliked"}
+                      initial={{ scale: 0.75 }}
+                      animate={{ scale: 1 }}
+                      transition={SPRING.checkPop}
+                      className="block"
+                    >
+                      <HeartIcon
+                        className="w-3.5 h-3.5"
+                        filled={playerState.is_liked}
+                      />
+                    </motion.span>
+                  </motion.button>
+
+                  <motion.button
+                    whileTap={{ scale: SCALE.press }}
+                    transition={SPRING.press}
                     onClick={() => void smartFallbackSwitch()}
-                    className="p-1.5 rounded-full text-zinc-400 hover:text-amber-300 hover:bg-white/10 transition"
+                    aria-label="Smart Fallback: Play on other platform"
                     title="Smart Fallback: Play on other platform"
+                    className="p-1.5 rounded-full text-zinc-400 hover:text-amber-300 hover:bg-white/10 transition-colors duration-150"
                   >
                     <SparklesIcon className="w-3.5 h-3.5" />
-                  </button>
-                  <button
+                  </motion.button>
+
+                  <motion.button
+                    whileTap={{ scale: SCALE.press }}
+                    transition={SPRING.press}
                     onClick={() => setShowVolume((v) => !v)}
-                    className="p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition"
+                    aria-label="Volume"
                     title="Volume"
+                    className={`p-1.5 rounded-full transition-colors duration-150 ${
+                      showVolume
+                        ? "text-white bg-white/15"
+                        : "text-zinc-400 hover:text-white hover:bg-white/10"
+                    }`}
                   >
                     <VolumeIcon className="w-3.5 h-3.5" />
-                  </button>
-                  {showVolume && (
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={playerState.volume_percent}
-                      onChange={(e) => void setVolume(Number(e.target.value))}
-                      className="w-14 h-1 accent-white cursor-pointer"
-                    />
-                  )}
+                  </motion.button>
+
+                  <AnimatePresence>
+                    {showVolume && (
+                      <motion.input
+                        initial={{ opacity: 0, width: 0 }}
+                        animate={{ opacity: 1, width: 56 }}
+                        exit={{
+                          opacity: 0,
+                          width: 0,
+                          transition: TRANSITION.panelOut,
+                        }}
+                        transition={TRANSITION.fade}
+                        type="range"
+                        min={0}
+                        max={100}
+                        aria-label="Volume level"
+                        value={playerState.volume_percent}
+                        onChange={(e) => void setVolume(Number(e.target.value))}
+                        className="h-1 accent-white cursor-pointer ml-1"
+                      />
+                    )}
+                  </AnimatePresence>
                 </div>
 
-                {/* Center: Prev / Play-Pause / Next */}
+                {/* Center: Prev / Play-Pause / Next (no hover scale, crisp spring.press) */}
                 <div className="flex items-center gap-1.5">
-                  <button
+                  <motion.button
+                    whileTap={{ scale: SCALE.press }}
+                    transition={SPRING.press}
                     onClick={() => void prevTrack()}
-                    className="p-1.5 rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition"
+                    aria-label="Previous track"
                     title="Previous"
+                    className="p-1.5 rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition-colors duration-150"
                   >
                     <PrevIcon className="w-4 h-4" />
-                  </button>
-                  <button
+                  </motion.button>
+
+                  <motion.button
+                    whileTap={{ scale: SCALE.press }}
+                    transition={SPRING.press}
                     onClick={() => void togglePlay()}
-                    className="w-8 h-8 rounded-full bg-white text-black flex items-center justify-center hover:scale-105 active:scale-95 transition shadow-md"
+                    aria-label={playerState.is_playing ? "Pause" : "Play"}
                     title={playerState.is_playing ? "Pause" : "Play"}
+                    className="w-8 h-8 rounded-full bg-white text-black hover:bg-zinc-200 flex items-center justify-center transition-colors duration-150 shadow-md"
                   >
-                    {playerState.is_playing ? (
-                      <PauseIcon className="w-4 h-4" />
-                    ) : (
-                      <PlayIcon className="w-4 h-4 ml-0.5" />
-                    )}
-                  </button>
-                  <button
+                    <AnimatePresence mode="wait" initial={false}>
+                      {playerState.is_playing ? (
+                        <motion.span
+                          key="pause"
+                          initial={{
+                            opacity: 0,
+                            scale: SCALE.icon,
+                            filter: BLUR.icon,
+                          }}
+                          animate={{ opacity: 1, scale: 1, filter: BLUR.none }}
+                          exit={{
+                            opacity: 0,
+                            scale: SCALE.icon,
+                            filter: BLUR.icon,
+                            transition: TRANSITION.swap,
+                          }}
+                          transition={TRANSITION.swap}
+                          className="flex items-center justify-center"
+                        >
+                          <PauseIcon className="w-4 h-4" />
+                        </motion.span>
+                      ) : (
+                        <motion.span
+                          key="play"
+                          initial={{
+                            opacity: 0,
+                            scale: SCALE.icon,
+                            filter: BLUR.icon,
+                          }}
+                          animate={{ opacity: 1, scale: 1, filter: BLUR.none }}
+                          exit={{
+                            opacity: 0,
+                            scale: SCALE.icon,
+                            filter: BLUR.icon,
+                            transition: TRANSITION.swap,
+                          }}
+                          transition={TRANSITION.swap}
+                          className="flex items-center justify-center"
+                        >
+                          <PlayIcon className="w-4 h-4 ml-0.5" />
+                        </motion.span>
+                      )}
+                    </AnimatePresence>
+                  </motion.button>
+
+                  <motion.button
+                    whileTap={{ scale: SCALE.press }}
+                    transition={SPRING.press}
                     onClick={() => void nextTrack()}
-                    className="p-1.5 rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition"
+                    aria-label="Next track"
                     title="Next"
+                    className="p-1.5 rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition-colors duration-150"
                   >
                     <NextIcon className="w-4 h-4" />
-                  </button>
+                  </motion.button>
                 </div>
 
-                {/* Right: Lyrics, Search, Queue, Sync, Auth & Collapse */}
+                {/* Right: Gliding Active Drawer Indicator + Collapse */}
                 <div className="flex items-center gap-0.5">
-                  <button
-                    onClick={() =>
-                      setDrawer((d) => (d === "lyrics" ? "none" : "lyrics"))
-                    }
-                    className={`p-1.5 rounded-full transition ${
-                      drawer === "lyrics"
-                        ? "bg-white text-black"
-                        : "text-zinc-400 hover:text-white hover:bg-white/10"
-                    }`}
-                    title="Synced Lyrics"
-                  >
-                    <LyricsIcon className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() =>
-                      setDrawer((d) => (d === "search" ? "none" : "search"))
-                    }
-                    className={`p-1.5 rounded-full transition ${
-                      drawer === "search"
-                        ? "bg-white text-black"
-                        : "text-zinc-400 hover:text-white hover:bg-white/10"
-                    }`}
-                    title="Quick Search"
-                  >
-                    <SearchIcon className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() =>
-                      setDrawer((d) => (d === "queue" ? "none" : "queue"))
-                    }
-                    className={`p-1.5 rounded-full transition ${
-                      drawer === "queue"
-                        ? "bg-white text-black"
-                        : "text-zinc-400 hover:text-white hover:bg-white/10"
-                    }`}
-                    title="Up Next Queue"
-                  >
-                    <QueueIcon className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() =>
-                      setDrawer((d) => (d === "sync" ? "none" : "sync"))
-                    }
-                    className={`p-1.5 rounded-full transition ${
-                      drawer === "sync"
-                        ? "bg-white text-black"
-                        : "text-zinc-400 hover:text-white hover:bg-white/10"
-                    }`}
-                    title="Cross-Platform Sync"
-                  >
-                    <SyncIcon className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() =>
-                      setDrawer((d) => (d === "auth" ? "none" : "auth"))
-                    }
-                    className={`p-1.5 rounded-full transition ${
-                      drawer === "auth"
-                        ? "bg-white text-black"
-                        : "text-zinc-400 hover:text-white hover:bg-white/10"
-                    }`}
-                    title="Connect Accounts"
-                  >
-                    <SettingsIcon className="w-3.5 h-3.5" />
-                  </button>
-                  <button
+                  {DRAWER_BUTTONS.map(({ id, label, Icon }) => {
+                    const active = drawer === id;
+                    return (
+                      <motion.button
+                        key={id}
+                        whileTap={{ scale: SCALE.press }}
+                        transition={SPRING.press}
+                        onClick={() =>
+                          setDrawer((d) => (d === id ? "none" : id))
+                        }
+                        aria-label={label}
+                        title={label}
+                        className={`relative p-1.5 rounded-full transition-colors duration-150 ${
+                          active
+                            ? "text-black"
+                            : "text-zinc-400 hover:text-white hover:bg-white/10"
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="drawer-active-pill"
+                            transition={SPRING.selection}
+                            className="absolute inset-0 rounded-full bg-white shadow-sm"
+                          />
+                        )}
+                        <Icon className="relative z-10 w-3.5 h-3.5" />
+                      </motion.button>
+                    );
+                  })}
+
+                  <motion.button
+                    whileTap={{ scale: SCALE.press }}
+                    transition={SPRING.press}
                     onClick={collapseNow}
-                    className="p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition"
+                    aria-label="Collapse to pill"
                     title="Collapse to Pill (Esc)"
+                    className="p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors duration-150"
                   >
                     <CollapseIcon className="w-3.5 h-3.5" />
-                  </button>
+                  </motion.button>
                 </div>
               </div>
 
-              {/* Expandable Drawer Panels */}
+              {/* Expandable Drawer Panels with Animate UI blur.panel handoff */}
               <AnimatePresence mode="wait">
                 {drawer === "lyrics" && (
-                  <LyricsPanel
-                    key="lyrics-panel"
-                    track={track}
-                    progressMs={playerState.progress_ms}
-                    accentRgb={accentRgb}
-                    onSeek={(ms) => void seek(ms)}
-                  />
+                  <motion.div
+                    key="lyrics-wrap"
+                    initial={{ opacity: 0, filter: BLUR.panel, y: 4 }}
+                    animate={{ opacity: 1, filter: BLUR.none, y: 0 }}
+                    exit={{
+                      opacity: 0,
+                      filter: BLUR.panel,
+                      y: -4,
+                      transition: TRANSITION.panelOut,
+                    }}
+                    transition={TRANSITION.panelIn}
+                  >
+                    <LyricsPanel
+                      track={track}
+                      progressMs={playerState.progress_ms}
+                      accentRgb={accentRgb}
+                      onSeek={(ms) => void seek(ms)}
+                    />
+                  </motion.div>
                 )}
                 {drawer === "search" && (
-                  <QuickSearchPanel
-                    key="search-panel"
-                    onPlayTrack={(t) => {
-                      void playTrack(t);
-                      setDrawer("none");
+                  <motion.div
+                    key="search-wrap"
+                    initial={{ opacity: 0, filter: BLUR.panel, y: 4 }}
+                    animate={{ opacity: 1, filter: BLUR.none, y: 0 }}
+                    exit={{
+                      opacity: 0,
+                      filter: BLUR.panel,
+                      y: -4,
+                      transition: TRANSITION.panelOut,
                     }}
-                  />
+                    transition={TRANSITION.panelIn}
+                  >
+                    <QuickSearchPanel
+                      onPlayTrack={(t) => {
+                        void playTrack(t);
+                        setDrawer("none");
+                      }}
+                    />
+                  </motion.div>
                 )}
                 {drawer === "queue" && (
-                  <QueuePanel
-                    key="queue-panel"
-                    onPlayTrack={(t) => {
-                      void playTrack(t);
-                      setDrawer("none");
+                  <motion.div
+                    key="queue-wrap"
+                    initial={{ opacity: 0, filter: BLUR.panel, y: 4 }}
+                    animate={{ opacity: 1, filter: BLUR.none, y: 0 }}
+                    exit={{
+                      opacity: 0,
+                      filter: BLUR.panel,
+                      y: -4,
+                      transition: TRANSITION.panelOut,
                     }}
-                  />
+                    transition={TRANSITION.panelIn}
+                  >
+                    <QueuePanel
+                      onPlayTrack={(t) => {
+                        void playTrack(t);
+                        setDrawer("none");
+                      }}
+                    />
+                  </motion.div>
                 )}
                 {drawer === "sync" && (
-                  <SyncDrawer
-                    key="sync-drawer"
-                    syncProgress={syncProgress}
-                    spotifyConnected={playerState.spotify_connected}
-                    soundcloudConnected={playerState.soundcloud_connected}
-                    onOpenAuth={() => setDrawer("auth")}
-                  />
+                  <motion.div
+                    key="sync-wrap"
+                    initial={{ opacity: 0, filter: BLUR.panel, y: 4 }}
+                    animate={{ opacity: 1, filter: BLUR.none, y: 0 }}
+                    exit={{
+                      opacity: 0,
+                      filter: BLUR.panel,
+                      y: -4,
+                      transition: TRANSITION.panelOut,
+                    }}
+                    transition={TRANSITION.panelIn}
+                  >
+                    <SyncDrawer
+                      syncProgress={syncProgress}
+                      spotifyConnected={playerState.spotify_connected}
+                      soundcloudConnected={playerState.soundcloud_connected}
+                      onOpenAuth={() => setDrawer("auth")}
+                    />
+                  </motion.div>
                 )}
                 {drawer === "auth" && (
-                  <AuthPanel
-                    key="auth-panel"
-                    spotifyConnected={playerState.spotify_connected}
-                    soundcloudConnected={playerState.soundcloud_connected}
-                    onAuthUpdated={applyAuthStatus}
-                  />
+                  <motion.div
+                    key="auth-wrap"
+                    initial={{ opacity: 0, filter: BLUR.panel, y: 4 }}
+                    animate={{ opacity: 1, filter: BLUR.none, y: 0 }}
+                    exit={{
+                      opacity: 0,
+                      filter: BLUR.panel,
+                      y: -4,
+                      transition: TRANSITION.panelOut,
+                    }}
+                    transition={TRANSITION.panelIn}
+                  >
+                    <AuthPanel
+                      spotifyConnected={playerState.spotify_connected}
+                      soundcloudConnected={playerState.soundcloud_connected}
+                      onAuthUpdated={applyAuthStatus}
+                    />
+                  </motion.div>
                 )}
               </AnimatePresence>
             </motion.div>
