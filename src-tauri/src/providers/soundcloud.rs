@@ -47,15 +47,11 @@ impl SoundCloudProvider {
     }
 
     pub async fn save_oauth_token(&self, token: Option<String>) -> Result<(), ProviderError> {
-        match token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
-            Some(tok) => {
-                save_secret(SOUNDCLOUD_OAUTH_ACCOUNT, &tok)?;
-                *self.oauth_token.lock().await = Some(tok);
-            }
-            None => {
-                // Public mode: ensure we can resolve a public client_id right away
-                self.ensure_client_id().await?;
-            }
+        // Always discover/verify public client_id so search & playback work immediately
+        self.ensure_client_id().await?;
+        if let Some(tok) = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+            save_secret(SOUNDCLOUD_OAUTH_ACCOUNT, &tok)?;
+            *self.oauth_token.lock().await = Some(tok);
         }
         Ok(())
     }
@@ -116,26 +112,20 @@ impl SoundCloudProvider {
         ))
     }
 
-    /// Resolves the progressive MP3 stream URL for a SoundCloud track and plays it directly
-    /// through the native Rust `rodio` audio engine.
+    /// Resolves the audio stream (progressive MP3 or HLS fMP4/AAC M3U8) for a SoundCloud track
+    /// and plays it directly through the native Rust `rodio` + `symphonia` audio engine.
     pub async fn play_track(&self, track: Track) -> Result<(), ProviderError> {
         let client_id = self.ensure_client_id().await?;
-        let stream_url = self
-            .resolve_stream_url(&track, &client_id)
+        let audio_bytes = self
+            .fetch_track_audio_bytes(&track, &client_id)
             .await
             .ok_or_else(|| {
                 ProviderError::Audio(format!(
-                    "No playable progressive audio stream found for '{}'",
+                    "No playable audio stream found for '{}'",
                     track.title
                 ))
             })?;
 
-        let mut req = self.http.get(&stream_url);
-        if let Some(oauth) = self.oauth_token.lock().await.clone() {
-            req = req.header("Authorization", format!("OAuth {}", oauth));
-        }
-
-        let audio_bytes = req.send().await?.bytes().await?.to_vec();
         self.audio.play_bytes(audio_bytes)?;
 
         let mut q = self.queue_state.lock().await;
@@ -148,49 +138,109 @@ impl SoundCloudProvider {
         Ok(())
     }
 
-    async fn resolve_stream_url(&self, track: &Track, client_id: &str) -> Option<String> {
-        if let Some(transcoding_url) = &track.stream_url {
-            let mut req = self
-                .http
-                .get(transcoding_url)
-                .query(&[("client_id", client_id)]);
-            if let Some(oauth) = self.oauth_token.lock().await.clone() {
-                req = req.header("Authorization", format!("OAuth {}", oauth));
-            }
-            if let Ok(resp) = req.send().await {
-                if let Ok(stream_resp) = resp.json::<ScStreamUrlResponse>().await {
-                    return Some(stream_resp.url);
-                }
-            }
+    async fn fetch_track_audio_bytes(&self, track: &Track, client_id: &str) -> Option<Vec<u8>> {
+        // Fetch fresh track metadata so we always have a valid `track_authorization` and transcodings
+        let url = format!("https://api-v2.soundcloud.com/tracks/{}", track.id);
+        let mut req = self.http.get(&url).query(&[("client_id", client_id)]);
+        if let Some(oauth) = self.oauth_token.lock().await.clone() {
+            req = req.header("Authorization", format!("OAuth {}", oauth));
         }
 
-        // Fallback: fetch full track metadata to inspect transcodings
-        let url = format!("https://api-v2.soundcloud.com/tracks/{}", track.id);
-        let resp = self
-            .http
-            .get(&url)
-            .query(&[("client_id", client_id)])
-            .send()
-            .await
-            .ok()?;
-        let sc_track: ScTrack = resp.json().await.ok()?;
-        let transcoding = sc_track.media.and_then(|m| {
-            m.transcodings
-                .into_iter()
-                .find(|t| t.format.protocol == "progressive")
-        })?;
+        let sc_track: ScTrack = req.send().await.ok()?.json().await.ok()?;
+        let track_auth = sc_track.track_authorization.unwrap_or_default();
+        let transcodings = sc_track.media?.transcodings;
 
-        let media_resp = self
+        // Priority: 1. progressive MP3, 2. HLS fMP4/AAC (audio/mp4), 3. HLS MP3 (audio/mpeg)
+        let preferred = transcodings
+            .iter()
+            .find(|t| t.format.protocol == "progressive")
+            .or_else(|| {
+                transcodings.iter().find(|t| {
+                    t.format.protocol == "hls"
+                        && t.format
+                            .mime_type
+                            .as_deref()
+                            .map(|m| m.contains("mp4"))
+                            .unwrap_or(false)
+                })
+            })
+            .or_else(|| {
+                transcodings.iter().find(|t| {
+                    t.format.protocol == "hls"
+                        && t.format
+                            .mime_type
+                            .as_deref()
+                            .map(|m| m.contains("mpeg") && !m.contains("mpegurl"))
+                            .unwrap_or(false)
+                })
+            })
+            .or_else(|| transcodings.first())?;
+
+        let mut media_req = self
             .http
-            .get(&transcoding.url)
-            .query(&[("client_id", client_id)])
+            .get(&preferred.url)
+            .query(&[
+                ("client_id", client_id),
+                ("track_authorization", track_auth.as_str()),
+            ]);
+        if let Some(oauth) = self.oauth_token.lock().await.clone() {
+            media_req = media_req.header("Authorization", format!("OAuth {}", oauth));
+        }
+
+        let stream_resp = media_req
             .send()
             .await
             .ok()?
             .json::<ScStreamUrlResponse>()
             .await
             .ok()?;
-        Some(media_resp.url)
+
+        if preferred.format.protocol == "progressive" {
+            let bytes = self.http.get(&stream_resp.url).send().await.ok()?.bytes().await.ok()?;
+            return Some(bytes.to_vec());
+        }
+
+        // HLS M3U8: download playlist, parse #EXT-X-MAP init segment + media segments, concatenate
+        let m3u8_text = self
+            .http
+            .get(&stream_resp.url)
+            .send()
+            .await
+            .ok()?
+            .text()
+            .await
+            .ok()?;
+
+        let map_re = Regex::new(r#"#EXT-X-MAP:URI="([^"]+)""#).ok()?;
+        let mut segment_urls: Vec<String> = Vec::new();
+        if let Some(caps) = map_re.captures(&m3u8_text) {
+            segment_urls.push(caps[1].to_string());
+        }
+        for line in m3u8_text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                segment_urls.push(trimmed.to_string());
+            }
+        }
+
+        if segment_urls.is_empty() {
+            return None;
+        }
+
+        let mut combined = Vec::with_capacity(2 * 1024 * 1024);
+        for seg_url in segment_urls {
+            if let Ok(resp) = self.http.get(&seg_url).send().await {
+                if let Ok(chunk) = resp.bytes().await {
+                    combined.extend_from_slice(&chunk);
+                }
+            }
+        }
+
+        if combined.is_empty() {
+            None
+        } else {
+            Some(combined)
+        }
     }
 
     fn map_sc_track(item: ScTrack) -> Track {
@@ -539,6 +589,7 @@ struct ScTrack {
     duration: u64,
     artwork_url: Option<String>,
     permalink_url: Option<String>,
+    track_authorization: Option<String>,
     user: ScUser,
     media: Option<ScMedia>,
     publisher_metadata: Option<ScPublisherMetadata>,
@@ -564,6 +615,7 @@ struct ScTranscoding {
 #[derive(Deserialize)]
 struct ScFormat {
     protocol: String,
+    mime_type: Option<String>,
 }
 
 #[derive(Deserialize)]
