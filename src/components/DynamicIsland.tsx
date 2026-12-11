@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useIslandController } from "../hooks/useIslandController";
+import { useLiveLyrics } from "../hooks/useLiveLyrics";
 import { extractDominantColor } from "../utils/dominantColor";
 import { BLUR, SCALE, SPRING, TRANSITION } from "../utils/motionTokens";
 import { AudioVisualizer } from "./AudioVisualizer";
@@ -108,6 +109,11 @@ export const DynamicIsland: React.FC = () => {
   const activeCoverUrl =
     (track?.id ? customAvatars[track.id] : undefined) ?? track?.cover_url ?? null;
 
+  // Always fetch & track live synced lyrics so they appear inline in the compact pill
+  const { lyrics, loading: lyricsLoading, activeIndex, activeLine } =
+    useLiveLyrics(track, playerState.progress_ms);
+  const showInlineLyric = Boolean(activeLine && playerState.is_playing);
+
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(id);
@@ -197,8 +203,8 @@ export const DynamicIsland: React.FC = () => {
     return () => observer.disconnect();
   }, [reportBounds, isExpanded, drawer]);
 
-  const targetWidth = isExpanded ? 436 : 268;
-  const targetHeight = !isExpanded ? 38 : drawer === "none" ? 182 : 398;
+  const targetWidth = isExpanded ? 440 : showInlineLyric ? 512 : 272;
+  const targetHeight = !isExpanded ? 38 : drawer === "none" ? 196 : 408;
   const targetRadius = isExpanded ? 28 : 999;
 
   const duration = track?.duration_ms ?? 0;
@@ -273,47 +279,76 @@ export const DynamicIsland: React.FC = () => {
               transition={TRANSITION.fade}
               className="relative z-10 h-full w-full px-2.5 flex items-center justify-between gap-2"
             >
-              {/* Rotating mini music avatar */}
-              <div
-                className={`w-6 h-6 rounded-full overflow-hidden shrink-0 bg-zinc-800 ring-1 ring-white/20 flex items-center justify-center ${
-                  playerState.is_playing ? "animate-spin-slow" : ""
-                }`}
-              >
-                {activeCoverUrl ? (
-                  <img
-                    src={activeCoverUrl}
-                    alt={titleText}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <MusicNoteIcon className="w-3 h-3 text-zinc-400" />
-                )}
+              {/* Left: Rotating mini music avatar + Track Title (always visible) */}
+              <div className="flex items-center gap-2 shrink-0 max-w-[156px]">
+                <div
+                  className={`w-6 h-6 rounded-full overflow-hidden shrink-0 bg-zinc-800 ring-1 ring-white/20 flex items-center justify-center ${
+                    playerState.is_playing ? "animate-spin-slow" : ""
+                  }`}
+                >
+                  {activeCoverUrl ? (
+                    <img
+                      src={activeCoverUrl}
+                      alt={titleText}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <MusicNoteIcon className="w-3 h-3 text-zinc-400" />
+                  )}
+                </div>
+
+                <div className="min-w-0 overflow-hidden">
+                  {!showInlineLyric && needsMarquee ? (
+                    <div className="flex whitespace-nowrap animate-marquee text-[11px] font-semibold tracking-[-0.01em] text-zinc-100">
+                      <span className="pr-6">{titleText}</span>
+                      <span className="pr-6">{titleText}</span>
+                    </div>
+                  ) : (
+                    <p className="truncate text-[11px] font-semibold tracking-[-0.01em] text-zinc-100">
+                      {titleText}
+                    </p>
+                  )}
+                </div>
               </div>
 
-              {/* Marquee track title */}
-              <div className="flex-1 min-w-0 overflow-hidden">
-                {needsMarquee ? (
-                  <div className="flex whitespace-nowrap animate-marquee text-[11px] font-medium tracking-[-0.01em] text-zinc-100">
-                    <span className="pr-6">{titleText}</span>
-                    <span className="pr-6">{titleText}</span>
+              {/* Center: Live Inline Synced Lyric Ribbon (no need to open drawer!) */}
+              {showInlineLyric && activeLine && (
+                <>
+                  <span className="w-px h-3.5 bg-white/15 shrink-0" />
+                  <div className="flex-1 min-w-0 overflow-hidden px-1">
+                    <AnimatePresence mode="wait" initial={false}>
+                      <motion.p
+                        key={`${activeLine.time_ms}-${activeLine.text}`}
+                        initial={{ opacity: 0, y: 5, filter: BLUR.icon }}
+                        animate={{ opacity: 1, y: 0, filter: BLUR.none }}
+                        exit={{
+                          opacity: 0,
+                          y: -5,
+                          filter: BLUR.icon,
+                          transition: TRANSITION.swap,
+                        }}
+                        transition={TRANSITION.swap}
+                        className="truncate text-[11px] font-medium tracking-[-0.005em]"
+                        style={{ color: `rgba(${accentRgb}, 0.96)` }}
+                        title={activeLine.text}
+                      >
+                        {activeLine.text}
+                      </motion.p>
+                    </AnimatePresence>
                   </div>
-                ) : (
-                  <p className="truncate text-[11px] font-medium tracking-[-0.01em] text-zinc-100 text-center">
-                    {titleText}
-                  </p>
-                )}
+                </>
+              )}
+
+              {/* Right: Live clock + Reactive mini visualizer */}
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[10px] font-mono text-zinc-300 tabular-nums pl-1.5 border-l border-white/10">
+                  {formatClock(now)}
+                </span>
+                <AudioVisualizer
+                  isPlaying={playerState.is_playing}
+                  accentRgb={accentRgb}
+                />
               </div>
-
-              {/* Live clock */}
-              <span className="text-[10px] font-mono text-zinc-300 tabular-nums shrink-0 pl-1.5 border-l border-white/10">
-                {formatClock(now)}
-              </span>
-
-              {/* Reactive mini visualizer */}
-              <AudioVisualizer
-                isPlaying={playerState.is_playing}
-                accentRgb={accentRgb}
-              />
             </motion.div>
           ) : (
             /* ==================== EXPANDED & DRAWER STATE ==================== */
@@ -409,6 +444,29 @@ export const DynamicIsland: React.FC = () => {
                   <p className="truncate text-xs text-zinc-400 mt-0.5">
                     {artistText}
                   </p>
+
+                  {activeLine ? (
+                    <div className="mt-1 overflow-hidden h-4">
+                      <AnimatePresence mode="wait" initial={false}>
+                        <motion.p
+                          key={`exp-${activeLine.time_ms}-${activeLine.text}`}
+                          initial={{ opacity: 0, y: 4, filter: BLUR.icon }}
+                          animate={{ opacity: 1, y: 0, filter: BLUR.none }}
+                          exit={{
+                            opacity: 0,
+                            y: -4,
+                            filter: BLUR.icon,
+                            transition: TRANSITION.swap,
+                          }}
+                          transition={TRANSITION.swap}
+                          className="truncate text-[11px] font-medium"
+                          style={{ color: `rgba(${accentRgb}, 0.95)` }}
+                        >
+                          ♪ {activeLine.text}
+                        </motion.p>
+                      </AnimatePresence>
+                    </div>
+                  ) : null}
 
                   {playerState.error && (
                     <p
@@ -674,8 +732,9 @@ export const DynamicIsland: React.FC = () => {
                     transition={TRANSITION.panelIn}
                   >
                     <LyricsPanel
-                      track={track}
-                      progressMs={playerState.progress_ms}
+                      lyrics={lyrics}
+                      loading={lyricsLoading}
+                      activeIndex={activeIndex}
                       accentRgb={accentRgb}
                       onSeek={(ms) => void seek(ms)}
                     />
