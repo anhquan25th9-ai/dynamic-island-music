@@ -20,16 +20,17 @@ pub fn register_media_shortcuts(app: &AppHandle) {
                 return;
             }
             let handle = app_handle.clone();
+            let key = s.key;
             tauri::async_runtime::spawn(async move {
                 let player = handle.state::<UnifiedPlayer>();
-                let result = match s.key {
+                let result = match key {
                     Code::MediaPlayPause => player.toggle_play(&handle).await,
                     Code::MediaTrackNext => player.next_track(&handle).await,
                     Code::MediaTrackPrevious => player.prev_track(&handle).await,
                     _ => return,
                 };
                 if let Err(e) = result {
-                    warn!("Global media shortcut {:?} failed: {}", s.key, e);
+                    warn!("Global media shortcut {:?} failed: {}", key, e);
                 }
             });
         }) {

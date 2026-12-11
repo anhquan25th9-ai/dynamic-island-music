@@ -226,7 +226,8 @@ mod tests {
             244_500,
             None,
         );
-        let best = find_best_match(&a, &[b]);
+        let candidates = [b];
+        let best = find_best_match(&a, &candidates);
         assert!(best.is_some());
         assert!(best.unwrap().confidence >= AUTO_MATCH_THRESHOLD);
     }
