@@ -1,0 +1,56 @@
+name: Build Windows Standalone EXE
+
+on:
+  push:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "npm"
+
+      - name: Setup Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests (Track Matcher)
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build Tauri v2 Windows Standalone EXE & Installers
+        run: npm run tauri build
+
+      - name: Upload Portable EXE Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dynamic-Island-Music-Portable-EXE
+          path: src-tauri/target/release/dynamic-island-music.exe
+          if-no-files-found: error
+
+      - name: Upload Windows Installers (NSIS & MSI)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dynamic-Island-Music-Windows-Installers
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: warn

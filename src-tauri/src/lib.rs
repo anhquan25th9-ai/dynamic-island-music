@@ -1,0 +1,341 @@
+mod ipc;
+mod lyrics;
+mod player;
+mod providers;
+mod shortcuts;
+mod sync;
+mod window;
+
+use tauri::{AppHandle, Manager};
+use tracing::info;
+
+use crate::ipc::{
+    AuthStatus, AutoSyncRule, MusicSource, PlayerState, PlaylistSummary, QueueState,
+    SearchResults, SyncRequest, SyncedLyrics, Track, TrackMapping, UnmatchedTrackItem,
+};
+use crate::lyrics::LyricsClient;
+use crate::player::UnifiedPlayer;
+use crate::providers::MusicProvider;
+use crate::sync::db::SyncDatabase;
+use crate::sync::engine::SyncEngine;
+use crate::window::{
+    position_top_center, recenter_island, set_ignore_cursor_events, spawn_cursor_hit_tester,
+    update_island_bounds, WindowHitState,
+};
+
+#[tauri::command]
+async fn get_player_state(player: tauri::State<'_, UnifiedPlayer>) -> Result<PlayerState, String> {
+    Ok(player.get_state().await)
+}
+
+#[tauri::command]
+async fn toggle_play(
+    app: AppHandle,
+    player: tauri::State<'_, UnifiedPlayer>,
+) -> Result<PlayerState, String> {
+    player.toggle_play(&app).await
+}
+
+#[tauri::command]
+async fn next_track(
+    app: AppHandle,
+    player: tauri::State<'_, UnifiedPlayer>,
+) -> Result<PlayerState, String> {
+    player.next_track(&app).await
+}
+
+#[tauri::command]
+async fn prev_track(
+    app: AppHandle,
+    player: tauri::State<'_, UnifiedPlayer>,
+) -> Result<PlayerState, String> {
+    player.prev_track(&app).await
+}
+
+#[tauri::command]
+async fn seek(
+    app: AppHandle,
+    player: tauri::State<'_, UnifiedPlayer>,
+    position_ms: u64,
+) -> Result<PlayerState, String> {
+    player.seek(&app, position_ms).await
+}
+
+#[tauri::command]
+async fn set_volume(
+    app: AppHandle,
+    player: tauri::State<'_, UnifiedPlayer>,
+    volume_percent: u8,
+) -> Result<PlayerState, String> {
+    player.set_volume(&app, volume_percent).await
+}
+
+#[tauri::command]
+async fn switch_source(
+    app: AppHandle,
+    player: tauri::State<'_, UnifiedPlayer>,
+    source: MusicSource,
+) -> Result<PlayerState, String> {
+    player.switch_source(&app, source).await
+}
+
+#[tauri::command]
+async fn play_soundcloud_track(
+    app: AppHandle,
+    player: tauri::State<'_, UnifiedPlayer>,
+    track: Track,
+) -> Result<PlayerState, String> {
+    player.play_soundcloud_track(&app, track).await
+}
+
+#[tauri::command]
+async fn get_auth_status(player: tauri::State<'_, UnifiedPlayer>) -> Result<AuthStatus, String> {
+    Ok(player.get_auth_status().await)
+}
+
+#[tauri::command]
+async fn start_spotify_auth(
+    app: AppHandle,
+    player: tauri::State<'_, UnifiedPlayer>,
+    client_id: String,
+) -> Result<AuthStatus, String> {
+    player
+        .spotify
+        .authenticate_pkce(client_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = player.refresh_from_active_provider(&app).await;
+    Ok(player.get_auth_status().await)
+}
+
+#[tauri::command]
+async fn save_soundcloud_token(
+    app: AppHandle,
+    player: tauri::State<'_, UnifiedPlayer>,
+    oauth_token: Option<String>,
+) -> Result<AuthStatus, String> {
+    player
+        .soundcloud
+        .save_oauth_token(oauth_token)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = player.refresh_from_active_provider(&app).await;
+    Ok(player.get_auth_status().await)
+}
+
+#[tauri::command]
+async fn logout_provider(
+    player: tauri::State<'_, UnifiedPlayer>,
+    source: MusicSource,
+) -> Result<AuthStatus, String> {
+    match source {
+        MusicSource::Spotify => player.spotify.logout().await.map_err(|e| e.to_string())?,
+        MusicSource::Soundcloud => player
+            .soundcloud
+            .logout()
+            .await
+            .map_err(|e| e.to_string())?,
+    }
+    Ok(player.get_auth_status().await)
+}
+
+#[tauri::command]
+async fn get_playlists(
+    player: tauri::State<'_, UnifiedPlayer>,
+    source: MusicSource,
+) -> Result<Vec<PlaylistSummary>, String> {
+    match source {
+        MusicSource::Spotify => player
+            .spotify
+            .get_playlists()
+            .await
+            .map_err(|e| e.to_string()),
+        MusicSource::Soundcloud => player
+            .soundcloud
+            .get_playlists()
+            .await
+            .map_err(|e| e.to_string()),
+    }
+}
+
+#[tauri::command]
+async fn start_sync(
+    engine: tauri::State<'_, SyncEngine>,
+    request: SyncRequest,
+) -> Result<String, String> {
+    engine.enqueue(request).await
+}
+
+#[tauri::command]
+async fn get_sync_mappings(
+    engine: tauri::State<'_, SyncEngine>,
+) -> Result<Vec<TrackMapping>, String> {
+    engine.db.list_mappings(100)
+}
+
+#[tauri::command]
+async fn get_lyrics(
+    lyrics: tauri::State<'_, LyricsClient>,
+    title: String,
+    artist: String,
+    duration_ms: u64,
+) -> Result<SyncedLyrics, String> {
+    lyrics.fetch_lyrics(&title, &artist, duration_ms).await
+}
+
+#[tauri::command]
+async fn search_all(
+    player: tauri::State<'_, UnifiedPlayer>,
+    query: String,
+) -> Result<SearchResults, String> {
+    player.search_all(&query).await
+}
+
+#[tauri::command]
+async fn play_track(
+    app: AppHandle,
+    player: tauri::State<'_, UnifiedPlayer>,
+    track: Track,
+) -> Result<PlayerState, String> {
+    player.play_track(&app, track).await
+}
+
+#[tauri::command]
+async fn toggle_like(
+    app: AppHandle,
+    player: tauri::State<'_, UnifiedPlayer>,
+) -> Result<PlayerState, String> {
+    player.toggle_like(&app).await
+}
+
+#[tauri::command]
+async fn get_queue(player: tauri::State<'_, UnifiedPlayer>) -> Result<QueueState, String> {
+    player.get_queue().await
+}
+
+#[tauri::command]
+async fn smart_fallback_switch(
+    app: AppHandle,
+    player: tauri::State<'_, UnifiedPlayer>,
+) -> Result<PlayerState, String> {
+    player.smart_fallback_switch(&app).await
+}
+
+#[tauri::command]
+async fn get_unmatched_tracks(
+    engine: tauri::State<'_, SyncEngine>,
+) -> Result<Vec<UnmatchedTrackItem>, String> {
+    Ok(engine.get_unmatched().await)
+}
+
+#[tauri::command]
+async fn resolve_manual_match(
+    engine: tauri::State<'_, SyncEngine>,
+    item_id: String,
+    chosen_track: Track,
+) -> Result<Vec<UnmatchedTrackItem>, String> {
+    engine.resolve_manual_match(&item_id, chosen_track).await
+}
+
+#[tauri::command]
+async fn list_auto_sync_rules(
+    engine: tauri::State<'_, SyncEngine>,
+) -> Result<Vec<AutoSyncRule>, String> {
+    engine.list_auto_sync_rules()
+}
+
+#[tauri::command]
+async fn save_auto_sync_rule(
+    engine: tauri::State<'_, SyncEngine>,
+    rule: AutoSyncRule,
+) -> Result<Vec<AutoSyncRule>, String> {
+    engine.save_auto_sync_rule(rule)
+}
+
+#[tauri::command]
+async fn delete_auto_sync_rule(
+    engine: tauri::State<'_, SyncEngine>,
+    id: String,
+) -> Result<Vec<AutoSyncRule>, String> {
+    engine.delete_auto_sync_rule(&id)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "dynamic_island_music=info".into()),
+        )
+        .init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_shell::init())
+        .manage(WindowHitState::default())
+        .setup(|app| {
+            let handle = app.handle().clone();
+
+            // Initialize Unified Player & Sync Engine
+            let unified_player = UnifiedPlayer::new();
+            let sync_db = SyncDatabase::open_default()
+                .expect("Failed to open SQLite sync database");
+            let sync_engine = SyncEngine::start(
+                handle.clone(),
+                unified_player.spotify.clone(),
+                unified_player.soundcloud.clone(),
+                sync_db,
+            );
+
+            app.manage(unified_player);
+            app.manage(sync_engine);
+            app.manage(LyricsClient::new());
+
+            // Configure Dynamic Island overlay window
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = position_top_center(&window);
+                let _ = window.set_ignore_cursor_events(true);
+            }
+
+            // Start dynamic cursor hit-tester, background player poller, and media shortcuts
+            spawn_cursor_hit_tester(handle.clone());
+            UnifiedPlayer::spawn_background_poller(handle.clone());
+            shortcuts::register_media_shortcuts(&handle);
+
+            info!("Dynamic Island Music initialized");
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            set_ignore_cursor_events,
+            update_island_bounds,
+            recenter_island,
+            get_player_state,
+            toggle_play,
+            next_track,
+            prev_track,
+            seek,
+            set_volume,
+            switch_source,
+            play_soundcloud_track,
+            get_auth_status,
+            start_spotify_auth,
+            save_soundcloud_token,
+            logout_provider,
+            get_playlists,
+            start_sync,
+            get_sync_mappings,
+            get_lyrics,
+            search_all,
+            play_track,
+            toggle_like,
+            get_queue,
+            smart_fallback_switch,
+            get_unmatched_tracks,
+            resolve_manual_match,
+            list_auto_sync_rules,
+            save_auto_sync_rule,
+            delete_auto_sync_rule,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Dynamic Island Music");
+}

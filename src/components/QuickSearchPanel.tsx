@@ -1,0 +1,182 @@
+import React, { useState } from "react";
+import { motion } from "framer-motion";
+import {
+  ipc,
+  isTauriRuntime,
+  type SearchResults,
+  type Track,
+} from "../types/ipc";
+import { PlayIcon, SearchIcon, SoundCloudIcon, SpotifyIcon } from "./Icons";
+import {
+  ART_BLINDING,
+  ART_LOFI,
+  ART_MIDNIGHT,
+  ART_NIGHTCALL,
+} from "../utils/demoArtwork";
+
+interface QuickSearchPanelProps {
+  onPlayTrack: (track: Track) => void;
+}
+
+const DEMO_SEARCH_CATALOG: Track[] = [
+  {
+    id: "sp-1",
+    source: "spotify",
+    title: "Blinding Lights (Remastered)",
+    artist: "The Weeknd",
+    album: "After Hours",
+    duration_ms: 200_040,
+    cover_url: ART_BLINDING,
+    isrc: "USUG11904206",
+    stream_url: null,
+    external_url: null,
+  },
+  {
+    id: "sp-2",
+    source: "spotify",
+    title: "Midnight City",
+    artist: "M83",
+    album: "Hurry Up, We're Dreaming",
+    duration_ms: 243_000,
+    cover_url: ART_MIDNIGHT,
+    isrc: "FR9W11100547",
+    stream_url: null,
+    external_url: null,
+  },
+  {
+    id: "sc-1",
+    source: "soundcloud",
+    title: "Nightcall (Synthwave Remix)",
+    artist: "Kavinsky",
+    album: null,
+    duration_ms: 258_000,
+    cover_url: ART_NIGHTCALL,
+    isrc: null,
+    stream_url: null,
+    external_url: null,
+  },
+  {
+    id: "sc-2",
+    source: "soundcloud",
+    title: "Lofi Rain & Coffee Beats",
+    artist: "Tokyo Chill Club",
+    album: null,
+    duration_ms: 194_000,
+    cover_url: ART_LOFI,
+    isrc: null,
+    stream_url: null,
+    external_url: null,
+  },
+];
+
+export const QuickSearchPanel: React.FC<QuickSearchPanelProps> = ({
+  onPlayTrack,
+}) => {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<SearchResults>({
+    spotify: [],
+    soundcloud: [],
+  });
+  const [searching, setSearching] = useState(false);
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = query.trim();
+    if (!q) return;
+
+    if (!isTauriRuntime()) {
+      const lower = q.toLowerCase();
+      const filtered = DEMO_SEARCH_CATALOG.filter(
+        (t) =>
+          t.title.toLowerCase().includes(lower) ||
+          t.artist.toLowerCase().includes(lower)
+      );
+      const list = filtered.length > 0 ? filtered : DEMO_SEARCH_CATALOG;
+      setResults({
+        spotify: list.filter((t) => t.source === "spotify"),
+        soundcloud: list.filter((t) => t.source === "soundcloud"),
+      });
+      return;
+    }
+
+    setSearching(true);
+    try {
+      const res = await ipc.searchAll(q);
+      setResults(res);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const combined = [...results.spotify, ...results.soundcloud];
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: -6 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -6 }}
+      transition={{ duration: 0.18 }}
+      className="mt-2.5 pt-2.5 border-t border-white/10 space-y-2 h-[190px] flex flex-col"
+    >
+      <form onSubmit={handleSearch} className="flex items-center gap-1.5">
+        <div className="relative flex-1">
+          <SearchIcon className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search Spotify & SoundCloud..."
+            autoFocus
+            className="w-full rounded-xl bg-zinc-900/90 border border-white/10 pl-8 pr-2.5 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+          />
+        </div>
+        <button
+          type="submit"
+          disabled={searching}
+          className="px-3 py-1.5 rounded-xl bg-white text-black text-[11px] font-semibold hover:bg-zinc-200 transition disabled:opacity-40"
+        >
+          {searching ? "..." : "Go"}
+        </button>
+      </form>
+
+      <div className="flex-1 overflow-y-auto space-y-1 pr-1">
+        {combined.length === 0 ? (
+          <p className="text-[11px] text-zinc-500 text-center py-8">
+            Type a track or artist name to search both platforms simultaneously.
+          </p>
+        ) : (
+          combined.map((item) => (
+            <button
+              key={`${item.source}-${item.id}`}
+              onClick={() => onPlayTrack(item)}
+              className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.08] transition text-left group"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {item.cover_url ? (
+                  <img
+                    src={item.cover_url}
+                    alt={item.title}
+                    className="w-7 h-7 rounded-lg object-cover shrink-0 border border-white/10"
+                  />
+                ) : item.source === "spotify" ? (
+                  <SpotifyIcon className="w-3.5 h-3.5 text-spotify shrink-0" />
+                ) : (
+                  <SoundCloudIcon className="w-3.5 h-3.5 text-soundcloud shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-zinc-100 truncate">
+                    {item.title}
+                  </p>
+                  <p className="text-[10px] text-zinc-400 truncate">
+                    {item.artist}
+                  </p>
+                </div>
+              </div>
+              <PlayIcon className="w-3.5 h-3.5 text-zinc-500 group-hover:text-white shrink-0" />
+            </button>
+          ))
+        )}
+      </div>
+    </motion.div>
+  );
+};
