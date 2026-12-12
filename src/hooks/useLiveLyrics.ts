@@ -53,6 +53,7 @@ export interface LiveLyricsResult {
   lineProgress: number;
   offsetMs: number;
   adjustOffset: (deltaMs: number) => void;
+  syncToLine: (lineTimeMs: number) => void;
   searchManual: (query: string) => Promise<LyricSearchCandidate[]>;
   applyManualLyrics: (candidate: LyricSearchCandidate) => Promise<void>;
   transcribeWithWhisper: () => Promise<void>;
@@ -171,6 +172,18 @@ export function useLiveLyrics(
     [trackId]
   );
 
+  const syncToLine = useCallback(
+    (lineTimeMs: number) => {
+      const next = Math.round(lineTimeMs - progressMs);
+      setOffsetMs(next);
+      setLyrics((curr) => (curr ? { ...curr, offset_ms: next } : curr));
+      if (isTauriRuntime() && trackId) {
+        void ipc.saveLyricOffset(trackId, next).catch(() => {});
+      }
+    },
+    [progressMs, trackId]
+  );
+
   const searchManual = useCallback(
     async (query: string): Promise<LyricSearchCandidate[]> => {
       const q = query.trim();
@@ -232,6 +245,7 @@ export function useLiveLyrics(
     lineProgress,
     offsetMs,
     adjustOffset,
+    syncToLine,
     searchManual,
     applyManualLyrics,
     transcribeWithWhisper,

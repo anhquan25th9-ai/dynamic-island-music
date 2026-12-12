@@ -15,6 +15,7 @@ interface LyricsPanelProps {
   trackArtist?: string;
   onSeek: (ms: number) => void;
   onAdjustOffset: (deltaMs: number) => void;
+  onSyncToLine?: (lineTimeMs: number) => void;
   onSearchManual: (query: string) => Promise<LyricSearchCandidate[]>;
   onApplyManualLyrics: (candidate: LyricSearchCandidate) => Promise<void>;
   onTranscribeWhisper?: () => Promise<void>;
@@ -58,6 +59,7 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
   trackArtist,
   onSeek,
   onAdjustOffset,
+  onSyncToLine,
   onSearchManual,
   onApplyManualLyrics,
   onTranscribeWhisper,
@@ -379,33 +381,48 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
                     const isFar = activeIndex >= 0 && dist > 2;
 
                     return (
-                      <motion.button
+                      <div
                         key={`${line.time_ms}-${i}`}
-                        type="button"
-                        ref={isActive ? activeRef : null}
-                        whileTap={{ scale: SCALE.choice }}
-                        transition={SPRING.press}
-                        onClick={() =>
-                          onSeek(Math.max(0, line.time_ms - offsetMs))
-                        }
-                        className={`block w-full text-left rounded-lg px-2.5 py-1 transition-all duration-200 ${
-                          isActive
-                            ? "text-white font-semibold text-[12.5px] bg-white/[0.10]"
-                            : isUpcoming
-                              ? `text-zinc-500 hover:text-zinc-200 text-[11.5px] ${isFar ? "opacity-55" : "opacity-85"}`
-                              : "text-white/80 hover:text-white text-[11.5px]"
-                        }`}
-                        style={
-                          isActive
-                            ? {
-                                borderLeft: `2px solid #ffffff`,
-                                textShadow: `0 0 12px rgba(255, 255, 255, 0.55)`,
-                              }
-                            : undefined
-                        }
+                        className="group/row flex items-center gap-1"
                       >
-                        {line.text}
-                      </motion.button>
+                        <motion.button
+                          type="button"
+                          ref={isActive ? activeRef : null}
+                          whileTap={{ scale: SCALE.choice }}
+                          transition={SPRING.press}
+                          onClick={() =>
+                            onSeek(Math.max(0, line.time_ms - offsetMs))
+                          }
+                          className={`flex-1 min-w-0 text-left rounded-lg px-2.5 py-1 transition-all duration-200 ${
+                            isActive
+                              ? "text-white font-semibold text-[12.5px] bg-white/[0.10]"
+                              : isUpcoming
+                                ? `text-zinc-500 hover:text-zinc-200 text-[11.5px] ${isFar ? "opacity-55" : "opacity-85"}`
+                                : "text-white/80 hover:text-white text-[11.5px]"
+                          }`}
+                          style={
+                            isActive
+                              ? {
+                                  borderLeft: `2px solid #ffffff`,
+                                  textShadow: `0 0 12px rgba(255, 255, 255, 0.55)`,
+                                }
+                              : undefined
+                          }
+                        >
+                          {line.text}
+                        </motion.button>
+                        {onSyncToLine && (
+                          <button
+                            type="button"
+                            onClick={() => onSyncToLine(line.time_ms)}
+                            title="Khớp lời ngay tại câu đang hát này (1 chạm)"
+                            aria-label="Sync lyrics to this line"
+                            className="opacity-0 group-hover/row:opacity-100 shrink-0 px-1.5 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] text-amber-300 transition-opacity"
+                          >
+                            🎯
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>

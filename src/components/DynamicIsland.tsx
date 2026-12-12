@@ -217,6 +217,7 @@ export const DynamicIsland: React.FC = () => {
     lineProgress,
     offsetMs,
     adjustOffset,
+    syncToLine,
     searchManual,
     applyManualLyrics,
     transcribeWithWhisper,
@@ -1119,6 +1120,7 @@ export const DynamicIsland: React.FC = () => {
                       trackArtist={track?.artist}
                       onSeek={(ms) => void seek(ms)}
                       onAdjustOffset={adjustOffset}
+                      onSyncToLine={syncToLine}
                       onSearchManual={searchManual}
                       onApplyManualLyrics={applyManualLyrics}
                       onTranscribeWhisper={transcribeWithWhisper}

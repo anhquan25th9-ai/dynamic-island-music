@@ -185,7 +185,7 @@ impl LyricsClient {
         };
 
         let result = SyncedLyrics {
-            track_key: format!("whisper::{}", track_id),
+            track_key: format!("whisper_v2::{}", track_id),
             synced: !lines.is_empty(),
             lines,
             plain_lyrics: plain,
@@ -1121,7 +1121,7 @@ fn preprocess_audio_for_whisper(
         "-ar",
         "16000",
         "-af",
-        "highpass=f=200,lowpass=f=3600,dynaudnorm=f=150:g=15",
+        "highpass=f=200,lowpass=f=3600",
         "-c:a",
         "libmp3lame",
         "-b:a",

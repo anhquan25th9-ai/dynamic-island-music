@@ -679,15 +679,29 @@ impl SoundCloudProvider {
             return Err(ProviderError::Audio("Empty HLS playlist for Whisper".to_string()));
         }
 
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(10));
+        let total_segments = segment_urls.len();
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(8));
         let mut join_set = tokio::task::JoinSet::new();
         for (idx, seg_url) in segment_urls.into_iter().enumerate() {
             let client = self.http.clone();
             let sem = Arc::clone(&semaphore);
             join_set.spawn(async move {
                 let _permit = sem.acquire().await.ok()?;
-                let bytes = client.get(&seg_url).send().await.ok()?.bytes().await.ok()?;
-                Some((idx, bytes.to_vec()))
+                for attempt in 0..3 {
+                    if let Ok(resp) = client.get(&seg_url).send().await {
+                        if resp.status().is_success() {
+                            if let Ok(bytes) = resp.bytes().await {
+                                if !bytes.is_empty() {
+                                    return Some((idx, bytes.to_vec()));
+                                }
+                            }
+                        }
+                    }
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                }
+                None
             });
         }
 
@@ -696,6 +710,13 @@ impl SoundCloudProvider {
             if let Ok(Some(item)) = res {
                 ordered.push(item);
             }
+        }
+        if ordered.len() != total_segments {
+            return Err(ProviderError::Audio(format!(
+                "Incomplete HLS download ({}/{} segments) — skipped to avoid lyric time shift",
+                ordered.len(),
+                total_segments
+            )));
         }
         ordered.sort_by_key(|(idx, _)| *idx);
 
