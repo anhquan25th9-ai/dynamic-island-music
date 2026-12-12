@@ -179,7 +179,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
                 whileTap={{ scale: SCALE.press }}
                 transition={SPRING.press}
                 onClick={() => onAppearanceChange({ ...appearance, theme: id })}
-                className={`py-1 px-1.5 rounded-lg text-[10px] font-medium transition-colors duration-150 border ${
+                className={`py-1 px-1 rounded-lg text-[9.5px] font-medium truncate transition-colors duration-150 border ${
                   active
                     ? isFrosted
                       ? "bg-zinc-900 text-white border-zinc-900"
@@ -233,7 +233,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
                 whileTap={{ scale: SCALE.press }}
                 transition={SPRING.press}
                 onClick={() => onAlignChange(id, false)}
-                className={`py-1 px-1.5 rounded-lg text-[10px] font-medium transition-colors duration-150 border ${
+                className={`py-1 px-1 rounded-lg text-[9.5px] font-medium truncate transition-colors duration-150 border ${
                   active
                     ? isFrosted
                       ? "bg-zinc-900 text-white border-zinc-900"

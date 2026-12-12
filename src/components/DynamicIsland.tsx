@@ -515,22 +515,14 @@ export const DynamicIsland: React.FC = () => {
         }}
         className={`pointer-events-auto relative overflow-hidden ${pillBlurClass} ${primaryTextCls} transition-colors duration-200`}
       >
-        {/* Apple Music Dynamic Mesh blurred album bleed */}
-        {isMesh && activeCoverUrl && (
-          <div
-            className="pointer-events-none absolute -inset-4 bg-cover bg-center blur-2xl opacity-30 saturate-150 transition-all duration-700"
-            style={{ backgroundImage: `url("${activeCoverUrl}")` }}
-          />
-        )}
-
-        {/* Glass specular top rim & dominant color mesh wash */}
+        {/* Glass specular top rim & dominant color mesh wash (pure CSS gradient — zero WebView2 blur-clip artifacts) */}
         <div
-          className={`pointer-events-none absolute inset-0 transition-all duration-700 ${
-            isMesh ? "opacity-95" : "opacity-25"
+          className={`pointer-events-none absolute inset-0 z-0 transition-all duration-700 ${
+            isMesh ? "opacity-90" : "opacity-25"
           }`}
           style={{
             background: isMesh
-              ? `radial-gradient(circle at 14% 25%, rgba(${accentRgb}, 0.48), transparent 56%), radial-gradient(circle at 86% 82%, rgba(236, 72, 153, 0.36), transparent 60%), linear-gradient(180deg, rgba(255,255,255,0.12) 0%, transparent 32%)`
+              ? `radial-gradient(circle at 14% 24%, rgba(${accentRgb}, 0.42), transparent 55%), radial-gradient(circle at 86% 82%, rgba(236, 72, 153, 0.30), transparent 58%), linear-gradient(180deg, rgba(255,255,255,0.11) 0%, transparent 30%)`
               : `radial-gradient(ellipse at 18% 0%, rgba(${accentRgb}, 0.7), transparent 62%), linear-gradient(180deg, rgba(255,255,255,0.08) 0%, transparent 28%)`,
           }}
         />

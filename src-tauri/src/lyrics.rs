@@ -84,6 +84,7 @@ impl LyricsClient {
         let form = reqwest::multipart::Form::new()
             .part("file", file_part)
             .text("model", "whisper-large-v3-turbo")
+            .text("temperature", "0")
             .text("response_format", "verbose_json")
             .text("timestamp_granularities[]", "segment");
 
@@ -114,6 +115,14 @@ impl LyricsClient {
             .filter_map(|seg| {
                 let text = seg.text.trim().to_string();
                 if text.is_empty() {
+                    return None;
+                }
+                // Filter out Whisper hallucinations on instrumental/reverb stretches
+                if seg.no_speech_prob > 0.65
+                    || seg.avg_logprob < -1.15
+                    || seg.compression_ratio > 2.4
+                    || is_whisper_hallucination(&text)
+                {
                     return None;
                 }
                 Some(LyricLine {
@@ -960,6 +969,30 @@ struct GroqVerboseResponse {
 struct GroqSegment {
     start: f64,
     text: String,
+    #[serde(default)]
+    no_speech_prob: f64,
+    #[serde(default)]
+    avg_logprob: f64,
+    #[serde(default)]
+    compression_ratio: f64,
+}
+
+fn is_whisper_hallucination(text: &str) -> bool {
+    let folded = fold_diacritics(text);
+    const BAD_PHRASES: &[&str] = &[
+        "ghien mi go",
+        "subscribe",
+        "dang ky kenh",
+        "la la school",
+        "thank you for watching",
+        "thanks for watching",
+        "subtitles by",
+        "amara.org",
+        "mbc ",
+        "theo doi kenh",
+        "bo lo nhung video hap dan",
+    ];
+    BAD_PHRASES.iter().any(|p| folded.contains(p))
 }
 
 #[cfg(test)]
