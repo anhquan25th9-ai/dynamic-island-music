@@ -149,13 +149,29 @@ export function useIslandController() {
       triggerTrackPeek();
 
       try {
-        await ipc.playSoundcloudTrack(track);
+        // Run track queue registration + local SSD cache check in parallel
+        const [, cachedDataUrl] = await Promise.all([
+          ipc.playSoundcloudTrack(track),
+          ipc.getCachedSoundcloudAudio(track.id).catch(() => null),
+        ]);
         if (playRequestIdRef.current !== reqId) return;
 
-        const stream = await ipc.fetchSoundcloudAudio(track.id);
-        if (playRequestIdRef.current !== reqId) return;
+        let playedFromCache = false;
+        if (cachedDataUrl) {
+          try {
+            await webAudioPlayer.loadAndPlayDataUrl(cachedDataUrl);
+            playedFromCache = true;
+          } catch {
+            // Fall through to live HLS stream if cached file is corrupted
+          }
+        }
 
-        await webAudioPlayer.loadAndPlay(stream);
+        if (!playedFromCache) {
+          if (playRequestIdRef.current !== reqId) return;
+          const stream = await ipc.fetchSoundcloudAudio(track.id);
+          if (playRequestIdRef.current !== reqId) return;
+          await webAudioPlayer.loadAndPlay(stream);
+        }
         if (playRequestIdRef.current !== reqId) return;
 
         if (playedIdsRef.current.size > 50) {
@@ -163,6 +179,8 @@ export function useIslandController() {
         }
         playedIdsRef.current.add(track.id);
         void ipc.recordPlayHistory(track).catch(() => {});
+        // Background warm-up: cache this track to SSD (for instant offline replay) & prefetch next track's stream URL
+        void ipc.prefetchSoundcloudNext(track.id).catch(() => {});
 
         setPlayerState((p) => ({
           ...p,

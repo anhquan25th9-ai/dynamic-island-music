@@ -18,6 +18,8 @@ const LOAD_TIMEOUT_MS = 12_000;
 class WebAudioPlayer {
   private audio: HTMLAudioElement;
   private hls: Hls | null = null;
+  private activeBlobUrl: string | null = null;
+  private isSameOriginSource = false;
   private hasSource = false;
   private activeCancel: (() => void) | null = null;
   private callbacks: WebAudioCallbacks = {};
@@ -103,8 +105,8 @@ class WebAudioPlayer {
 
   private ensureAnalyser() {
     if (this.analyser || this.analyserFailed) return;
-    // Only bind AudioContext when HLS (same-origin MSE blob) is active so non-CORS progressive MP3s are never muted
-    if (this.hls === null || typeof window === "undefined") return;
+    // Only bind AudioContext when HLS (same-origin MSE blob) or local cached blob is active
+    if ((!this.hls && !this.isSameOriginSource) || typeof window === "undefined") return;
     const AudioCtx =
       window.AudioContext ??
       (window as unknown as { webkitAudioContext?: typeof AudioContext })
@@ -139,7 +141,7 @@ class WebAudioPlayer {
     if (
       !this.hasSource ||
       this.audio.paused ||
-      this.hls === null ||
+      (!this.hls && !this.isSameOriginSource) ||
       !this.analyser ||
       !this.freqData ||
       count <= 0
@@ -179,7 +181,7 @@ class WebAudioPlayer {
     if (
       !this.hasSource ||
       this.audio.paused ||
-      this.hls === null ||
+      (!this.hls && !this.isSameOriginSource) ||
       !this.analyser ||
       !this.freqData
     ) {
@@ -222,6 +224,90 @@ class WebAudioPlayer {
       this.hls.destroy();
       this.hls = null;
     }
+    if (this.activeBlobUrl) {
+      URL.revokeObjectURL(this.activeBlobUrl);
+      this.activeBlobUrl = null;
+    }
+    this.isSameOriginSource = false;
+  }
+
+  async loadAndPlayDataUrl(dataUrl: string): Promise<void> {
+    this.ensureAttached();
+    if (this.activeCancel) {
+      this.activeCancel();
+      this.activeCancel = null;
+    }
+
+    this.hasSource = false;
+    this.audio.pause();
+    this.destroyHls();
+    this.audio.removeAttribute("src");
+    this.audio.load();
+
+    const resp = await fetch(dataUrl);
+    const blob = await resp.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    this.activeBlobUrl = blobUrl;
+    this.isSameOriginSource = true;
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        window.clearTimeout(timeoutId);
+        this.audio.removeEventListener("canplay", onCanPlay);
+        this.audio.removeEventListener("error", onError);
+        if (this.activeCancel === cancel) {
+          this.activeCancel = null;
+        }
+      };
+      const cancel = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+      this.activeCancel = cancel;
+
+      const onCanPlay = () => {
+        if (settled) return;
+        this.hasSource = true;
+        this.ensureAnalyser();
+        this.resumeAudioContext();
+        void this.audio
+          .play()
+          .then(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve();
+          })
+          .catch((err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error(`Cached play blocked: ${String(err)}`));
+          });
+      };
+
+      const onError = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error("Cached audio decode failed"));
+      };
+
+      const timeoutId = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error("Cached audio load timed out"));
+      }, 6000);
+
+      this.audio.addEventListener("canplay", onCanPlay, { once: true });
+      this.audio.addEventListener("error", onError, { once: true });
+      this.audio.src = blobUrl;
+      this.audio.load();
+    });
   }
 
   async loadAndPlay(stream: SoundCloudAudioStream): Promise<void> {
@@ -243,7 +329,10 @@ class WebAudioPlayer {
         const hls = new Hls({
           enableWorker: true,
           lowLatencyMode: false,
-          maxBufferLength: 30,
+          startFragPrefetch: true,
+          maxBufferLength: 15,
+          maxMaxBufferLength: 30,
+          backBufferLength: 10,
         });
         this.hls = hls;
 

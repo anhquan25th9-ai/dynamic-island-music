@@ -183,6 +183,10 @@ export const ipc = {
     invoke<PlayerState>("play_soundcloud_track", { track }),
   fetchSoundcloudAudio: (trackId: string) =>
     invoke<SoundCloudAudioStream>("fetch_soundcloud_audio", { trackId }),
+  getCachedSoundcloudAudio: (trackId: string) =>
+    invoke<string | null>("get_cached_soundcloud_audio", { trackId }),
+  prefetchSoundcloudNext: (trackId: string) =>
+    invoke<void>("prefetch_soundcloud_next", { trackId }),
   stepSoundcloudQueue: (forward: boolean) =>
     invoke<Track | null>("step_soundcloud_queue", { forward }),
 

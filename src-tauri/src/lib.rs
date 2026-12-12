@@ -107,6 +107,26 @@ async fn fetch_soundcloud_audio(
 }
 
 #[tauri::command]
+async fn get_cached_soundcloud_audio(
+    player: tauri::State<'_, UnifiedPlayer>,
+    track_id: String,
+) -> Result<Option<String>, String> {
+    Ok(player.soundcloud.get_cached_audio_data_url(&track_id))
+}
+
+#[tauri::command]
+async fn prefetch_soundcloud_next(
+    player: tauri::State<'_, UnifiedPlayer>,
+    track_id: String,
+) -> Result<(), String> {
+    let sc = player.soundcloud.clone();
+    tokio::spawn(async move {
+        sc.prefetch_and_cache(&track_id).await;
+    });
+    Ok(())
+}
+
+#[tauri::command]
 async fn step_soundcloud_queue(
     player: tauri::State<'_, UnifiedPlayer>,
     forward: bool,
@@ -618,6 +638,8 @@ pub fn run() {
             switch_source,
             play_soundcloud_track,
             fetch_soundcloud_audio,
+            get_cached_soundcloud_audio,
+            prefetch_soundcloud_next,
             step_soundcloud_queue,
             get_auth_status,
             start_spotify_auth,

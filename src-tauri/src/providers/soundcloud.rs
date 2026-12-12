@@ -1,8 +1,13 @@
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use regex::Regex;
 use reqwest::Client;
 use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
@@ -12,17 +17,21 @@ use crate::providers::{MusicProvider, PlaybackSnapshot, ProviderError};
 
 const SOUNDCLOUD_OAUTH_ACCOUNT: &str = "soundcloud_oauth_token";
 const SOUNDCLOUD_CLIENT_ID_ACCOUNT: &str = "soundcloud_client_id";
+const STREAM_CACHE_TTL_SECS: u64 = 12 * 60;
+const MAX_AUDIO_CACHE_BYTES: u64 = 300 * 1024 * 1024; // 300 MB LRU disk cache
 
 struct SoundCloudQueueState {
     queue: Vec<Track>,
     current_index: Option<usize>,
 }
 
+#[derive(Clone)]
 pub struct SoundCloudProvider {
     http: Client,
     client_id: Arc<Mutex<Option<String>>>,
     oauth_token: Arc<Mutex<Option<String>>>,
     queue_state: Arc<Mutex<SoundCloudQueueState>>,
+    stream_cache: Arc<Mutex<HashMap<String, (Instant, SoundCloudAudioStream)>>>,
 }
 
 impl SoundCloudProvider {
@@ -33,9 +42,9 @@ impl SoundCloudProvider {
             http: Client::builder()
                 .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 .http1_only()
-                .pool_max_idle_per_host(0)
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .timeout(std::time::Duration::from_secs(30))
+                .pool_idle_timeout(Duration::from_secs(25))
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(30))
                 .build()
                 .expect("Failed to build SoundCloud HTTP client"),
             client_id: Arc::new(Mutex::new(cached_client_id)),
@@ -44,6 +53,123 @@ impl SoundCloudProvider {
                 queue: Vec::new(),
                 current_index: None,
             })),
+            stream_cache: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn audio_cache_dir() -> PathBuf {
+        let mut dir = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+        dir.push("DynamicIslandMusic");
+        dir.push("audio_cache");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn sanitize_cache_id(track_id: &str) -> String {
+        track_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect()
+    }
+
+    /// Returns a `data:audio/...;base64,...` URI if this track is already cached on local disk,
+    /// enabling instant (~50ms) offline playback.
+    pub fn get_cached_audio_data_url(&self, track_id: &str) -> Option<String> {
+        let safe_id = Self::sanitize_cache_id(track_id);
+        if safe_id.is_empty() {
+            return None;
+        }
+        let dir = Self::audio_cache_dir();
+        let candidates = [
+            (dir.join(format!("{}.m4a", safe_id)), "audio/mp4"),
+            (dir.join(format!("{}.mp3", safe_id)), "audio/mpeg"),
+        ];
+        for (path, mime) in candidates {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if bytes.len() > 8_192 {
+                    let b64 = BASE64_STANDARD.encode(&bytes);
+                    return Some(format!("data:{};base64,{}", mime, b64));
+                }
+            }
+        }
+        None
+    }
+
+    fn save_audio_to_disk_cache(track_id: &str, bytes: &[u8], filename: &str) {
+        if bytes.len() < 8_192 || bytes.len() > 24 * 1024 * 1024 {
+            return;
+        }
+        let safe_id = Self::sanitize_cache_id(track_id);
+        if safe_id.is_empty() {
+            return;
+        }
+        let ext = if filename.ends_with(".mp3") { "mp3" } else { "m4a" };
+        let dir = Self::audio_cache_dir();
+        let target = dir.join(format!("{}.{}", safe_id, ext));
+        let tmp = dir.join(format!("{}.{}.tmp", safe_id, ext));
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &target);
+            Self::evict_audio_cache_if_needed(&dir);
+        }
+    }
+
+    fn evict_audio_cache_if_needed(dir: &PathBuf) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+        let mut total: u64 = 0;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                let len = meta.len();
+                let modified = meta
+                    .modified()
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                total = total.saturating_add(len);
+                files.push((path, len, modified));
+            }
+        }
+        if total <= MAX_AUDIO_CACHE_BYTES {
+            return;
+        }
+        files.sort_by_key(|(_, _, modified)| *modified);
+        for (path, len, _) in files {
+            if total <= MAX_AUDIO_CACHE_BYTES {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(len);
+            }
+        }
+    }
+
+    pub async fn peek_next_track(&self) -> Option<Track> {
+        let q = self.queue_state.lock().await;
+        match q.current_index {
+            Some(idx) if idx + 1 < q.queue.len() => q.queue.get(idx + 1).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Background warm-up: caches the current track's audio to disk (for instant replay)
+    /// and pre-resolves the next queued track's stream URL into RAM.
+    pub async fn prefetch_and_cache(&self, current_track_id: &str) {
+        // 1. Pre-resolve next track's stream URL into RAM cache so Next is instant
+        if let Some(next_track) = self.peek_next_track().await {
+            if next_track.id != current_track_id {
+                let _ = self.fetch_audio_stream(&next_track.id).await;
+            }
+        }
+
+        // 2. Cache current track's audio bytes to local disk if not already cached
+        if self.get_cached_audio_data_url(current_track_id).is_none() {
+            if let Ok((bytes, filename, _mime)) = self.download_audio_bytes(current_track_id).await {
+                Self::save_audio_to_disk_cache(current_track_id, &bytes, &filename);
+            }
         }
     }
 
@@ -328,6 +454,31 @@ impl SoundCloudProvider {
     /// for WebView2 MSE / `<audio>` playback, trying public unauthenticated requests first so
     /// stale OAuth tokens never break public tracks.
     pub async fn fetch_audio_stream(
+        &self,
+        track_id: &str,
+    ) -> Result<SoundCloudAudioStream, ProviderError> {
+        // Fast path: return cached signed stream URL if still fresh (< 12 min)
+        {
+            let guard = self.stream_cache.lock().await;
+            if let Some((cached_at, stream)) = guard.get(track_id) {
+                if cached_at.elapsed().as_secs() < STREAM_CACHE_TTL_SECS {
+                    return Ok(stream.clone());
+                }
+            }
+        }
+
+        let resolved = self.fetch_audio_stream_uncached(track_id).await?;
+        {
+            let mut guard = self.stream_cache.lock().await;
+            if guard.len() > 80 {
+                guard.retain(|_, (ts, _)| ts.elapsed().as_secs() < STREAM_CACHE_TTL_SECS);
+            }
+            guard.insert(track_id.to_string(), (Instant::now(), resolved.clone()));
+        }
+        Ok(resolved)
+    }
+
+    async fn fetch_audio_stream_uncached(
         &self,
         track_id: &str,
     ) -> Result<SoundCloudAudioStream, ProviderError> {
