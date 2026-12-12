@@ -69,9 +69,10 @@ const DRAWER_BUTTONS: Array<{
 ];
 
 const DEFAULT_APPEARANCE: IslandAppearance = {
-  theme: "obsidian",
-  opacity: 82,
+  theme: "mesh",
+  opacity: 84,
   align: "center",
+  meshDefaultApplied: true,
 };
 
 function loadAppearance(): IslandAppearance {
@@ -79,12 +80,17 @@ function loadAppearance(): IslandAppearance {
     const raw = localStorage.getItem("island_appearance");
     if (!raw) return DEFAULT_APPEARANCE;
     const parsed = JSON.parse(raw) as Partial<IslandAppearance>;
-    const theme =
+    const validTheme =
+      parsed.theme === "mesh" ||
       parsed.theme === "obsidian" ||
       parsed.theme === "oled" ||
       parsed.theme === "frosted" ||
-      parsed.theme === "ghost"
-        ? parsed.theme
+      parsed.theme === "ghost";
+    // Activate Apple Music Mesh immediately on upgrade if user hadn't explicitly switched after mesh rollout
+    const theme = !parsed.meshDefaultApplied
+      ? "mesh"
+      : validTheme
+        ? parsed.theme!
         : DEFAULT_APPEARANCE.theme;
     const opacity =
       typeof parsed.opacity === "number" && Number.isFinite(parsed.opacity)
@@ -96,7 +102,13 @@ function loadAppearance(): IslandAppearance {
       parsed.align === "right"
         ? parsed.align
         : DEFAULT_APPEARANCE.align;
-    return { theme, opacity, align };
+    return {
+      theme,
+      opacity,
+      align,
+      clickThrough: Boolean(parsed.clickThrough),
+      meshDefaultApplied: true,
+    };
   } catch {
     return DEFAULT_APPEARANCE;
   }
@@ -145,9 +157,10 @@ export const DynamicIsland: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleAppearanceChange = (next: IslandAppearance) => {
-    setAppearance(next);
+    const stamped: IslandAppearance = { ...next, meshDefaultApplied: true };
+    setAppearance(stamped);
     try {
-      localStorage.setItem("island_appearance", JSON.stringify(next));
+      localStorage.setItem("island_appearance", JSON.stringify(stamped));
     } catch {
       // ignore storage quota errors
     }
@@ -421,15 +434,18 @@ export const DynamicIsland: React.FC = () => {
   const needsMarquee = titleText.length > 18;
 
   const isFrosted = appearance.theme === "frosted";
+  const isMesh = appearance.theme === "mesh";
   const alpha = Math.min(1, Math.max(0.25, appearance.opacity / 100));
   const pillBgColor =
-    appearance.theme === "oled"
-      ? `rgba(0, 0, 0, ${alpha})`
-      : appearance.theme === "frosted"
-        ? `rgba(244, 245, 248, ${alpha})`
-        : appearance.theme === "ghost"
-          ? `rgba(12, 12, 16, ${(alpha * 0.55).toFixed(3)})`
-          : `rgba(9, 9, 12, ${alpha})`;
+    appearance.theme === "mesh"
+      ? `rgba(18, 12, 24, ${alpha})`
+      : appearance.theme === "oled"
+        ? `rgba(0, 0, 0, ${alpha})`
+        : appearance.theme === "frosted"
+          ? `rgba(244, 245, 248, ${alpha})`
+          : appearance.theme === "ghost"
+            ? `rgba(12, 12, 16, ${(alpha * 0.55).toFixed(3)})`
+            : `rgba(9, 9, 12, ${alpha})`;
   const pillBlurClass =
     appearance.theme === "ghost"
       ? "backdrop-blur-md"
@@ -455,7 +471,9 @@ export const DynamicIsland: React.FC = () => {
         WebkitBackgroundClip: "text",
         backgroundClip: "text",
         WebkitTextFillColor: "transparent",
-        filter: `drop-shadow(0 0 calc(4px + 10px * var(--lyric-glow, 0.35)) rgba(255, 255, 255, calc(0.25 + 0.45 * var(--lyric-glow, 0.35))))`,
+        filter: isMesh
+          ? `drop-shadow(0 0 calc(5px + 12px * var(--lyric-glow, 0.4)) rgba(253, 164, 175, calc(0.35 + 0.45 * var(--lyric-glow, 0.4))))`
+          : `drop-shadow(0 0 calc(4px + 10px * var(--lyric-glow, 0.35)) rgba(255, 255, 255, calc(0.25 + 0.45 * var(--lyric-glow, 0.35))))`,
       };
 
   return (
@@ -486,18 +504,34 @@ export const DynamicIsland: React.FC = () => {
           boxShadow: isExpanded
             ? isFrosted
               ? `0 22px 48px -12px rgba(0,0,0,0.35), 0 0 28px -6px rgba(${accentRgb}, 0.35), inset 0 1px 0 rgba(255,255,255,0.65), inset 0 0 0 1px rgba(0,0,0,0.12)`
-              : `0 22px 48px -12px rgba(0,0,0,0.9), 0 0 32px -6px rgba(${accentRgb}, 0.44), inset 0 1px 0 rgba(255,255,255,0.16), inset 0 0 0 1px rgba(${accentRgb}, 0.28)`
+              : isMesh
+                ? `0 24px 56px -12px rgba(0,0,0,0.85), 0 0 40px -6px rgba(${accentRgb}, 0.48), inset 0 1px 0 rgba(255,255,255,0.24), inset 0 0 0 1px rgba(255,205,190,0.26)`
+                : `0 22px 48px -12px rgba(0,0,0,0.9), 0 0 32px -6px rgba(${accentRgb}, 0.44), inset 0 1px 0 rgba(255,255,255,0.16), inset 0 0 0 1px rgba(${accentRgb}, 0.28)`
             : isFrosted
               ? `0 10px 26px -6px rgba(0,0,0,0.28), 0 0 16px -4px rgba(${accentRgb}, 0.3), inset 0 1px 0 rgba(255,255,255,0.65), inset 0 0 0 1px rgba(0,0,0,0.10)`
-              : `0 10px 26px -6px rgba(0,0,0,0.85), 0 0 18px -4px rgba(${accentRgb}, 0.36), inset 0 1px 0 rgba(255,255,255,0.14), inset 0 0 0 1px rgba(255,255,255,0.08)`,
+              : isMesh
+                ? `0 12px 30px -6px rgba(0,0,0,0.8), 0 0 24px -4px rgba(${accentRgb}, 0.44), inset 0 1px 0 rgba(255,255,255,0.22), inset 0 0 0 1px rgba(255,205,190,0.22)`
+                : `0 10px 26px -6px rgba(0,0,0,0.85), 0 0 18px -4px rgba(${accentRgb}, 0.36), inset 0 1px 0 rgba(255,255,255,0.14), inset 0 0 0 1px rgba(255,255,255,0.08)`,
         }}
         className={`pointer-events-auto relative overflow-hidden ${pillBlurClass} ${primaryTextCls} transition-colors duration-200`}
       >
-        {/* Obsidian glass specular top rim & dominant color radial wash */}
+        {/* Apple Music Dynamic Mesh blurred album bleed */}
+        {isMesh && activeCoverUrl && (
+          <div
+            className="pointer-events-none absolute -inset-4 bg-cover bg-center blur-2xl opacity-30 saturate-150 transition-all duration-700"
+            style={{ backgroundImage: `url("${activeCoverUrl}")` }}
+          />
+        )}
+
+        {/* Glass specular top rim & dominant color mesh wash */}
         <div
-          className="pointer-events-none absolute inset-0 opacity-25 transition-colors duration-700"
+          className={`pointer-events-none absolute inset-0 transition-all duration-700 ${
+            isMesh ? "opacity-95" : "opacity-25"
+          }`}
           style={{
-            background: `radial-gradient(ellipse at 18% 0%, rgba(${accentRgb}, 0.7), transparent 62%), linear-gradient(180deg, rgba(255,255,255,0.08) 0%, transparent 28%)`,
+            background: isMesh
+              ? `radial-gradient(circle at 14% 25%, rgba(${accentRgb}, 0.48), transparent 56%), radial-gradient(circle at 86% 82%, rgba(236, 72, 153, 0.36), transparent 60%), linear-gradient(180deg, rgba(255,255,255,0.12) 0%, transparent 32%)`
+              : `radial-gradient(ellipse at 18% 0%, rgba(${accentRgb}, 0.7), transparent 62%), linear-gradient(180deg, rgba(255,255,255,0.08) 0%, transparent 28%)`,
           }}
         />
 
@@ -812,7 +846,9 @@ export const DynamicIsland: React.FC = () => {
                       animate={{ width: `${progressPct}%` }}
                       transition={SPRING.progress}
                       style={{
-                        backgroundColor: `rgb(${accentRgb})`,
+                        background: isMesh
+                          ? `linear-gradient(90deg, rgb(${accentRgb}), #f472b6)`
+                          : `rgb(${accentRgb})`,
                       }}
                     />
                   </div>

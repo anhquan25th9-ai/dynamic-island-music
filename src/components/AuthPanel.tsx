@@ -9,16 +9,18 @@ import {
 import { SCALE, SPRING } from "../utils/motionTokens";
 import { SoundCloudIcon, SpotifyIcon } from "./Icons";
 
-export type IslandTheme = "obsidian" | "oled" | "frosted" | "ghost";
+export type IslandTheme = "mesh" | "obsidian" | "oled" | "frosted" | "ghost";
 
 export interface IslandAppearance {
   theme: IslandTheme;
   opacity: number;
   align: IslandAlignment;
   clickThrough?: boolean;
+  meshDefaultApplied?: boolean;
 }
 
 const THEME_OPTIONS: Array<{ id: IslandTheme; label: string }> = [
+  { id: "mesh", label: "Mesh" },
   { id: "obsidian", label: "Obsidian" },
   { id: "oled", label: "OLED" },
   { id: "frosted", label: "Frosted" },
@@ -167,7 +169,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
         </div>
 
         {/* Theme Pills */}
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid grid-cols-5 gap-1">
           {THEME_OPTIONS.map(({ id, label }) => {
             const active = appearance.theme === id;
             return (
