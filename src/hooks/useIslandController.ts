@@ -555,14 +555,38 @@ export function useIslandController() {
     }));
   }, []);
 
+  // Automatically reflect whether the current track is in ❤️ Liked Songs
+  useEffect(() => {
+    const trackId = playerState.track?.id;
+    if (!trackId || !isTauriRuntime()) return;
+    let cancelled = false;
+    void ipc
+      .isTrackLiked(trackId)
+      .then((liked) => {
+        if (!cancelled) {
+          setPlayerState((p) =>
+            p.track?.id === trackId ? { ...p, is_liked: liked } : p
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [playerState.track?.id]);
+
   const toggleLike = useCallback(async () => {
     if (!isTauriRuntime()) {
       setPlayerState((p) => ({ ...p, is_liked: !p.is_liked }));
       return;
     }
+    const activeTrack = currentTrackRef.current;
+    if (!activeTrack) return;
     try {
-      const next = await ipc.toggleLike();
-      setPlayerState((p) => ({ ...p, is_liked: next.is_liked }));
+      const liked = await ipc.toggleLocalLike(activeTrack);
+      setPlayerState((p) => ({ ...p, is_liked: liked }));
+      // Also mirror to Spotify/SoundCloud provider if authenticated
+      void ipc.toggleLike().catch(() => {});
     } catch (err) {
       setPlayerState((p) => ({ ...p, error: String(err) }));
     }

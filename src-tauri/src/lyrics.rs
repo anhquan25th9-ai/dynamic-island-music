@@ -3,11 +3,16 @@ use reqwest::Client;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+use strsim::jaro_winkler;
 use tokio::sync::Mutex;
 
 use crate::ipc::{LyricLine, LyricSearchCandidate, SyncedLyrics};
 use crate::sync::db::SyncDatabase;
-use crate::sync::matcher::normalize_title;
+use crate::sync::matcher::{normalize_artist, normalize_title};
+
+const MIN_LYRIC_CONFIDENCE: f64 = 0.78;
+const MIN_TITLE_SIMILARITY: f64 = 0.72;
+const MAX_SYNCED_DURATION_DIFF_SEC: f64 = 14.0;
 
 /// Multi-source synced lyrics client backed by SQLite custom lyrics/offsets,
 /// LRCLIB (https://lrclib.net), NetEase Cloud Music API, and plain-lyrics auto-timing fallback.
@@ -36,7 +41,7 @@ impl LyricsClient {
         duration_ms: u64,
     ) -> Result<SyncedLyrics, String> {
         let clean_title = clean_lyrics_title(title);
-        let key = format!("{}::{}", artist.to_lowercase(), clean_title);
+        let key = format!("v3::{}::{}", artist.to_lowercase(), clean_title);
 
         // 1. Check SQLite custom lyrics & saved offset first
         let mut persisted_offset_ms: i64 = 0;
@@ -55,39 +60,68 @@ impl LyricsClient {
             return Ok(cached);
         }
 
-        let mut plain_fallback: Option<String> = None;
+        let pairs = extract_title_artist_pairs(title, artist);
+        let mut best_synced: Option<(f64, SyncedLyrics)> = None;
+        let mut best_plain: Option<(f64, String, &'static str)> = None;
 
-        // 2a. Exact lookup via LRCLIB /api/get
+        // 2a. Exact lookup via LRCLIB /api/get for each extracted (title, artist) pair
         let duration_sec = (duration_ms / 1000).to_string();
-        if let Ok(resp) = self
-            .http
-            .get("https://lrclib.net/api/get")
-            .query(&[
-                ("track_name", clean_title.as_str()),
-                ("artist_name", artist),
-                ("duration", duration_sec.as_str()),
-            ])
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(payload) = resp.json::<LrcLibResponse>().await {
-                    let mut parsed = build_lyrics_result(&key, payload, Some("LRCLIB"));
-                    if parsed.synced {
-                        parsed.offset_ms = persisted_offset_ms;
-                        self.cache.lock().await.insert(key, parsed.clone());
-                        return Ok(parsed);
-                    }
-                    if plain_fallback.is_none() {
-                        plain_fallback = parsed.plain_lyrics;
+        for (pair_title, pair_artist) in pairs.iter().take(3) {
+            if pair_title.is_empty() || pair_artist.is_empty() {
+                continue;
+            }
+            if let Ok(resp) = self
+                .http
+                .get("https://lrclib.net/api/get")
+                .query(&[
+                    ("track_name", pair_title.as_str()),
+                    ("artist_name", pair_artist.as_str()),
+                    ("duration", duration_sec.as_str()),
+                ])
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(payload) = resp.json::<LrcLibResponse>().await {
+                        let cand_dur_ms = payload
+                            .duration
+                            .map(|d| (d.max(0.0) * 1000.0) as u64)
+                            .unwrap_or(duration_ms);
+                        let has_synced = payload
+                            .synced_lyrics
+                            .as_ref()
+                            .map(|s| !s.trim().is_empty())
+                            .unwrap_or(false);
+                        let score = score_lyric_candidate(
+                            &pairs,
+                            payload.track_name.as_deref().unwrap_or(pair_title),
+                            payload.artist_name.as_deref().unwrap_or(pair_artist),
+                            cand_dur_ms,
+                            duration_ms,
+                            has_synced,
+                        );
+                        if score >= MIN_LYRIC_CONFIDENCE {
+                            let parsed = build_lyrics_result(&key, payload, Some("LRCLIB"));
+                            if parsed.synced {
+                                if score >= 0.94 {
+                                    let mut exact = parsed;
+                                    exact.offset_ms = persisted_offset_ms;
+                                    self.cache.lock().await.insert(key, exact.clone());
+                                    return Ok(exact);
+                                }
+                                update_best_synced(&mut best_synced, score, parsed);
+                            } else if let Some(plain) = parsed.plain_lyrics {
+                                update_best_plain(&mut best_plain, score, plain, "LRCLIB");
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // 2b. Smart fallback via LRCLIB /api/search
+        // 2b. Scored search via LRCLIB /api/search
         let search_queries = build_search_queries(title, artist, &clean_title);
-        for query in &search_queries {
+        for query in search_queries.iter().take(3) {
             if let Ok(resp) = self
                 .http
                 .get("https://lrclib.net/api/search")
@@ -97,15 +131,40 @@ impl LyricsClient {
             {
                 if resp.status().is_success() {
                     if let Ok(candidates) = resp.json::<Vec<LrcLibResponse>>().await {
-                        if let Some(best) = pick_best_candidate(candidates, duration_ms) {
-                            let mut parsed = build_lyrics_result(&key, best, Some("LRCLIB"));
-                            if parsed.synced {
-                                parsed.offset_ms = persisted_offset_ms;
-                                self.cache.lock().await.insert(key, parsed.clone());
-                                return Ok(parsed);
+                        for cand in candidates {
+                            let has_synced = cand
+                                .synced_lyrics
+                                .as_ref()
+                                .map(|s| !s.trim().is_empty())
+                                .unwrap_or(false);
+                            let has_plain = cand
+                                .plain_lyrics
+                                .as_ref()
+                                .map(|s| !s.trim().is_empty())
+                                .unwrap_or(false);
+                            if !has_synced && !has_plain {
+                                continue;
                             }
-                            if plain_fallback.is_none() {
-                                plain_fallback = parsed.plain_lyrics;
+                            let cand_dur_ms = cand
+                                .duration
+                                .map(|d| (d.max(0.0) * 1000.0) as u64)
+                                .unwrap_or(0);
+                            let score = score_lyric_candidate(
+                                &pairs,
+                                cand.track_name.as_deref().unwrap_or(""),
+                                cand.artist_name.as_deref().unwrap_or(""),
+                                cand_dur_ms,
+                                duration_ms,
+                                has_synced,
+                            );
+                            if score < MIN_LYRIC_CONFIDENCE {
+                                continue;
+                            }
+                            let parsed = build_lyrics_result(&key, cand, Some("LRCLIB"));
+                            if parsed.synced {
+                                update_best_synced(&mut best_synced, score, parsed);
+                            } else if let Some(plain) = parsed.plain_lyrics {
+                                update_best_plain(&mut best_plain, score, plain, "LRCLIB");
                             }
                         }
                     }
@@ -113,29 +172,38 @@ impl LyricsClient {
             }
         }
 
-        // 3. NetEase Cloud Music API fallback for synced lyrics
-        for query in search_queries.iter().take(2) {
-            if let Some((lines, raw_plain)) = self.fetch_netease_lyrics(query, duration_ms).await {
-                if !lines.is_empty() {
-                    let result = SyncedLyrics {
-                        track_key: key.clone(),
-                        lines,
-                        plain_lyrics: raw_plain,
-                        synced: true,
-                        offset_ms: persisted_offset_ms,
-                        source_name: Some("NetEase".to_string()),
-                    };
-                    self.cache.lock().await.insert(key, result.clone());
-                    return Ok(result);
-                }
-                if plain_fallback.is_none() {
-                    plain_fallback = raw_plain;
+        // 3. NetEase Cloud Music API cross-check (great for Vietnamese, K-Pop, C-Pop, anime)
+        let already_confident = best_synced.as_ref().map(|(s, _)| *s >= 0.92).unwrap_or(false);
+        if !already_confident {
+            for query in search_queries.iter().take(2) {
+                if let Some((score, lines, raw_plain)) =
+                    self.fetch_netease_lyrics(query, &pairs, duration_ms).await
+                {
+                    if !lines.is_empty() {
+                        let result = SyncedLyrics {
+                            track_key: key.clone(),
+                            lines,
+                            plain_lyrics: raw_plain,
+                            synced: true,
+                            offset_ms: persisted_offset_ms,
+                            source_name: Some("NetEase".to_string()),
+                        };
+                        update_best_synced(&mut best_synced, score, result);
+                    } else if let Some(plain) = raw_plain {
+                        update_best_plain(&mut best_plain, score, plain, "NetEase");
+                    }
                 }
             }
         }
 
-        // 4. Plain-lyrics auto-timing fallback
-        if let Some(plain) = plain_fallback {
+        if let Some((_, mut winner)) = best_synced {
+            winner.offset_ms = persisted_offset_ms;
+            self.cache.lock().await.insert(key, winner.clone());
+            return Ok(winner);
+        }
+
+        // 4. Plain-lyrics auto-timing fallback (only for verified >= 0.78 matches)
+        if let Some((_, plain, src)) = best_plain {
             if duration_ms > 0 {
                 let auto_lines = auto_time_plain_lyrics(&plain, duration_ms);
                 if !auto_lines.is_empty() {
@@ -158,7 +226,7 @@ impl LyricsClient {
                 plain_lyrics: Some(plain),
                 synced: false,
                 offset_ms: persisted_offset_ms,
-                source_name: Some("LRCLIB".to_string()),
+                source_name: Some(src.to_string()),
             };
             self.cache.lock().await.insert(key, result.clone());
             return Ok(result);
@@ -278,13 +346,14 @@ impl LyricsClient {
     async fn fetch_netease_lyrics(
         &self,
         query: &str,
+        pairs: &[(String, String)],
         target_duration_ms: u64,
-    ) -> Option<(Vec<LyricLine>, Option<String>)> {
+    ) -> Option<(f64, Vec<LyricLine>, Option<String>)> {
         let search_resp = self
             .http
             .get("https://music.163.com/api/search/get/web")
             .header("Referer", "https://music.163.com/")
-            .query(&[("s", query), ("type", "1"), ("limit", "5")])
+            .query(&[("s", query), ("type", "1"), ("limit", "6")])
             .send()
             .await
             .ok()?;
@@ -299,13 +368,38 @@ impl LyricsClient {
             return None;
         }
 
-        let best_song = if target_duration_ms > 0 {
-            songs
-                .into_iter()
-                .min_by_key(|s| s.duration.unwrap_or(0).abs_diff(target_duration_ms))?
-        } else {
-            songs.into_iter().next()?
-        };
+        // Score NetEase songs strictly against title + artist + duration
+        let mut best_match: Option<(f64, NetEaseSong)> = None;
+        for song in songs {
+            let cand_title = song.name.as_deref().unwrap_or("");
+            let cand_artist = song
+                .artists
+                .as_ref()
+                .map(|list| {
+                    list.iter()
+                        .map(|a| a.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            let cand_dur_ms = song.duration.unwrap_or(0);
+            let score = score_lyric_candidate(
+                pairs,
+                cand_title,
+                &cand_artist,
+                cand_dur_ms,
+                target_duration_ms,
+                true,
+            );
+            if score >= MIN_LYRIC_CONFIDENCE {
+                let is_better = best_match.as_ref().map(|(s, _)| score > *s).unwrap_or(true);
+                if is_better {
+                    best_match = Some((score, song));
+                }
+            }
+        }
+
+        let (best_score, best_song) = best_match?;
 
         let id_str = best_song.id.to_string();
         let lyric_resp = self
@@ -335,11 +429,152 @@ impl LyricsClient {
                 .map(|l| l.text.as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
-            Some((lines, Some(plain)))
+            Some((best_score, lines, Some(plain)))
         } else {
-            Some((Vec::new(), Some(trimmed.to_string())))
+            Some((best_score - 0.05, Vec::new(), Some(trimmed.to_string())))
         }
     }
+}
+
+fn update_best_synced(slot: &mut Option<(f64, SyncedLyrics)>, score: f64, lyrics: SyncedLyrics) {
+    if slot.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+        *slot = Some((score, lyrics));
+    }
+}
+
+fn update_best_plain(
+    slot: &mut Option<(f64, String, &'static str)>,
+    score: f64,
+    plain: String,
+    src: &'static str,
+) {
+    if slot.as_ref().map(|(s, _, _)| score > *s).unwrap_or(true) {
+        *slot = Some((score, plain, src));
+    }
+}
+
+/// Folds Vietnamese & common Latin diacritics to plain ASCII lowercase for resilient fuzzy matching.
+pub fn fold_diacritics(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.to_lowercase().chars() {
+        let mapped = match ch {
+            'à' | 'á' | 'ạ' | 'ả' | 'ã' | 'â' | 'ầ' | 'ấ' | 'ậ' | 'ẩ' | 'ẫ' | 'ă' | 'ằ' | 'ắ'
+            | 'ặ' | 'ẳ' | 'ẵ' | 'ä' | 'å' => 'a',
+            'è' | 'é' | 'ẹ' | 'ẻ' | 'ẽ' | 'ê' | 'ề' | 'ế' | 'ệ' | 'ể' | 'ễ' | 'ë' => 'e',
+            'ì' | 'í' | 'ị' | 'ỉ' | 'ĩ' | 'î' | 'ï' => 'i',
+            'ò' | 'ó' | 'ọ' | 'ỏ' | 'õ' | 'ô' | 'ồ' | 'ố' | 'ộ' | 'ổ' | 'ỗ' | 'ơ' | 'ờ' | 'ớ'
+            | 'ợ' | 'ở' | 'ỡ' | 'ö' | 'ø' => 'o',
+            'ù' | 'ú' | 'ụ' | 'ủ' | 'ũ' | 'ư' | 'ừ' | 'ứ' | 'ự' | 'ử' | 'ữ' | 'û' | 'ü' => 'u',
+            'ỳ' | 'ý' | 'ỵ' | 'ỷ' | 'ỹ' | 'ÿ' => 'y',
+            'đ' => 'd',
+            'ñ' => 'n',
+            'ç' => 'c',
+            other => other,
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+/// Extracts candidate `(title, artist)` pairs handling both `"Song - Artist"` (VN/Asia)
+/// and `"Artist - Song"` (Western) SoundCloud title conventions.
+pub fn extract_title_artist_pairs(raw_title: &str, raw_artist: &str) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let clean_art = normalize_artist(raw_artist);
+
+    let primary = raw_title.split('|').next().unwrap_or(raw_title).trim();
+    if let Some((lhs, rhs)) = primary
+        .split_once(" - ")
+        .or_else(|| primary.split_once(" – "))
+        .or_else(|| primary.split_once(" — "))
+    {
+        let c_lhs = clean_lyrics_title(lhs);
+        let c_rhs = clean_lyrics_title(rhs);
+        if !c_lhs.is_empty() && !c_rhs.is_empty() {
+            // Try both conventions: (Song, Artist) and (Artist, Song)
+            pairs.push((c_lhs.clone(), normalize_artist(rhs)));
+            pairs.push((c_rhs.clone(), normalize_artist(lhs)));
+        }
+    }
+
+    let c_full = clean_lyrics_title(raw_title);
+    if !c_full.is_empty() {
+        pairs.push((c_full, clean_art));
+    }
+    pairs
+}
+
+fn similarity_with_diacritic_fold(a: &str, b: &str) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let direct = jaro_winkler(a, b);
+    let folded = jaro_winkler(&fold_diacritics(a), &fold_diacritics(b));
+    direct.max(folded)
+}
+
+/// Strictly scores a lyric candidate on Title (55%) + Artist (30%) + Duration (15%) + Synced bonus (5%).
+/// Returns `0.0` (hard reject) if title similarity < 0.72 or synced duration differs by > 14 seconds.
+pub fn score_lyric_candidate(
+    pairs: &[(String, String)],
+    cand_title: &str,
+    cand_artist: &str,
+    cand_duration_ms: u64,
+    target_duration_ms: u64,
+    has_synced: bool,
+) -> f64 {
+    let c_title = clean_lyrics_title(cand_title);
+    let c_artist = normalize_artist(cand_artist);
+    if c_title.is_empty() {
+        return 0.0;
+    }
+
+    if has_synced && target_duration_ms > 0 && cand_duration_ms > 0 {
+        let diff_sec = (target_duration_ms.abs_diff(cand_duration_ms) as f64) / 1000.0;
+        if diff_sec > MAX_SYNCED_DURATION_DIFF_SEC {
+            return 0.0;
+        }
+    }
+
+    let dur_score = if target_duration_ms > 0 && cand_duration_ms > 0 {
+        let diff_sec = (target_duration_ms.abs_diff(cand_duration_ms) as f64) / 1000.0;
+        (1.0 - (diff_sec / MAX_SYNCED_DURATION_DIFF_SEC)).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+
+    let c_artist_folded = fold_diacritics(&c_artist);
+    let mut best = 0.0f64;
+
+    for (p_title, p_artist) in pairs {
+        let title_sim = similarity_with_diacritic_fold(p_title, &c_title);
+        if title_sim < MIN_TITLE_SIMILARITY {
+            continue;
+        }
+
+        let artist_sim = if p_artist.is_empty() || c_artist.is_empty() {
+            0.55
+        } else {
+            let p_folded = fold_diacritics(p_artist);
+            let direct = similarity_with_diacritic_fold(p_artist, &c_artist);
+            let contains_boost = if (!p_folded.is_empty() && c_artist_folded.contains(&p_folded))
+                || (!c_artist_folded.is_empty() && p_folded.contains(&c_artist_folded))
+            {
+                0.94
+            } else {
+                0.0
+            };
+            direct.max(contains_boost)
+        };
+
+        let synced_bonus = if has_synced { 0.05 } else { 0.0 };
+        let total = (title_sim * 0.55) + (artist_sim * 0.30) + (dur_score * 0.15) + synced_bonus;
+        if total > best {
+            best = total;
+        }
+    }
+
+    best
 }
 
 /// Cleans SoundCloud/YouTube remix & uploader noise from track titles before lyrics lookup.
@@ -550,7 +785,14 @@ struct NetEaseSearchResult {
 #[derive(Deserialize)]
 struct NetEaseSong {
     id: u64,
+    name: Option<String>,
+    artists: Option<Vec<NetEaseArtist>>,
     duration: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct NetEaseArtist {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -626,5 +868,41 @@ mod tests {
 
         assert!(auto_time_plain_lyrics(plain, 0).is_empty());
         assert!(auto_time_plain_lyrics("   \n\n  ", 180_000).is_empty());
+    }
+
+    #[test]
+    fn matches_vietnamese_diacritics_and_rejects_wrong_songs() {
+        let pairs = extract_title_artist_pairs("Noi Nay Co Anh - Son Tung MTP", "Uploader123");
+        let good = score_lyric_candidate(
+            &pairs,
+            "Nơi Này Có Anh",
+            "Sơn Tùng M-TP",
+            260_000,
+            262_000,
+            true,
+        );
+        assert!(good >= MIN_LYRIC_CONFIDENCE, "Expected >= 0.78, got {}", good);
+
+        // Wrong song with similar duration must be rejected (0.0)
+        let wrong = score_lyric_candidate(
+            &pairs,
+            "Close Your Eyes",
+            "Random Artist",
+            261_000,
+            262_000,
+            true,
+        );
+        assert_eq!(wrong, 0.0);
+
+        // Synced candidate with > 14s duration drift must be rejected
+        let drifted = score_lyric_candidate(
+            &pairs,
+            "Nơi Này Có Anh",
+            "Sơn Tùng M-TP",
+            310_000,
+            262_000,
+            true,
+        );
+        assert_eq!(drifted, 0.0);
     }
 }

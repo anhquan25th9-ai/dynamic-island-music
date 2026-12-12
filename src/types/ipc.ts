@@ -229,6 +229,10 @@ export const ipc = {
     invoke<Track[]>("get_local_playlist_tracks", { playlistId }),
   deleteLocalPlaylist: (playlistId: string) =>
     invoke<LocalPlaylist[]>("delete_local_playlist", { playlistId }),
+  toggleLocalLike: (track: Track) =>
+    invoke<boolean>("toggle_local_like", { track }),
+  isTrackLiked: (trackId: string) =>
+    invoke<boolean>("is_track_liked", { trackId }),
   searchAll: (query: string) =>
     invoke<SearchResults>("search_all", { query }),
   playTrack: (track: Track) => invoke<PlayerState>("play_track", { track }),

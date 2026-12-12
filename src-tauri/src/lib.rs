@@ -322,6 +322,22 @@ async fn delete_local_playlist(
 }
 
 #[tauri::command]
+async fn toggle_local_like(
+    engine: tauri::State<'_, SyncEngine>,
+    track: Track,
+) -> Result<bool, String> {
+    engine.db.toggle_liked_track(&track)
+}
+
+#[tauri::command]
+async fn is_track_liked(
+    engine: tauri::State<'_, SyncEngine>,
+    track_id: String,
+) -> Result<bool, String> {
+    engine.db.is_track_liked(&track_id)
+}
+
+#[tauri::command]
 async fn search_all(
     player: tauri::State<'_, UnifiedPlayer>,
     query: String,
@@ -574,6 +590,8 @@ pub fn run() {
             list_local_playlists,
             get_local_playlist_tracks,
             delete_local_playlist,
+            toggle_local_like,
+            is_track_liked,
             search_all,
             play_track,
             toggle_like,

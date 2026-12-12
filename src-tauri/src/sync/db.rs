@@ -510,6 +510,58 @@ impl SyncDatabase {
         .map_err(|e| e.to_string())?;
         Ok(())
     }
+
+    pub fn is_track_liked(&self, track_id: &str) -> Result<bool, String> {
+        let tracks = self.get_local_playlist_tracks("liked-songs")?;
+        Ok(tracks.iter().any(|t| t.id == track_id))
+    }
+
+    /// Toggles a track inside the built-in `❤️ Liked Songs` SQLite playlist.
+    /// Returns `true` if now liked, `false` if removed.
+    pub fn toggle_liked_track(&self, track: &Track) -> Result<bool, String> {
+        let mut tracks = self.get_local_playlist_tracks("liked-songs")?;
+        let now_liked = if let Some(pos) = tracks.iter().position(|t| t.id == track.id) {
+            tracks.remove(pos);
+            false
+        } else {
+            tracks.insert(0, track.clone());
+            true
+        };
+
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let cover_url = tracks.iter().find_map(|t| t.cover_url.clone());
+
+        conn.execute(
+            "
+            INSERT INTO local_playlists (id, name, source_url, cover_url, created_at)
+            VALUES ('liked-songs', '❤️ Liked Songs', NULL, ?1, ?2)
+            ON CONFLICT(id) DO UPDATE SET
+                cover_url = excluded.cover_url,
+                created_at = excluded.created_at
+            ",
+            params![cover_url, now],
+        )
+        .map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "DELETE FROM local_playlist_tracks WHERE playlist_id = 'liked-songs'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        for (idx, item) in tracks.iter().enumerate() {
+            let track_json = serde_json::to_string(item)
+                .map_err(|e| format!("Failed to serialize liked track: {}", e))?;
+            conn.execute(
+                "INSERT INTO local_playlist_tracks (playlist_id, position, track_json) VALUES ('liked-songs', ?1, ?2)",
+                params![idx as i64, track_json],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        Ok(now_liked)
+    }
 }
 
 #[cfg(test)]
