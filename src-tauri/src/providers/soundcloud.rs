@@ -138,13 +138,12 @@ impl SoundCloudProvider {
         q.queue.get(next_idx).cloned()
     }
 
-    /// Resolves and concurrently downloads the SoundCloud audio stream (HLS fMP4/AAC or progressive MP3)
-    /// and returns ordered base64 segments for zero-failure playback in WebView2 MSE / `<audio>`.
-    pub async fn fetch_audio_stream(
+    async fn fetch_track_metadata(
         &self,
         track_id: &str,
-    ) -> Result<SoundCloudAudioStream, ProviderError> {
-        let mut client_id = self.ensure_client_id(false).await?;
+        force_refresh_client_id: bool,
+    ) -> Result<(String, ScTrack), ProviderError> {
+        let mut client_id = self.ensure_client_id(force_refresh_client_id).await?;
         let url = format!("https://api-v2.soundcloud.com/tracks/{}", track_id);
 
         let mut resp = self
@@ -155,7 +154,14 @@ impl SoundCloudProvider {
             .await?;
 
         // Auto-recover if cached client_id expired (401/403)
-        if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
+        if !force_refresh_client_id
+            && (resp.status().as_u16() == 401 || resp.status().as_u16() == 403)
+        {
+            warn!(
+                "SoundCloud track metadata returned {} for track {}; refreshing client_id",
+                resp.status().as_u16(),
+                track_id
+            );
             client_id = self.ensure_client_id(true).await?;
             resp = self
                 .http
@@ -172,58 +178,93 @@ impl SoundCloudProvider {
         }
 
         let sc_track: ScTrack = resp.json().await?;
-        let track_auth = sc_track.track_authorization.unwrap_or_default();
-        let transcodings = sc_track
-            .media
-            .map(|m| m.transcodings)
-            .unwrap_or_default();
+        Ok((client_id, sc_track))
+    }
 
-        // Priority: 1. progressive MP3, 2. HLS fMP4/AAC (audio/mp4), 3. HLS MP3
-        let preferred = transcodings
+    fn transcoding_priority(t: &ScTranscoding) -> Option<u8> {
+        let proto = t.format.protocol.as_str();
+        if proto.contains("ctr-encrypted")
+            || proto.contains("encrypted")
+            || t.url.contains("ctr-encrypted")
+        {
+            return None;
+        }
+        if proto == "progressive" {
+            return Some(0);
+        }
+        if proto == "hls" {
+            let mime = t.format.mime_type.as_deref().unwrap_or("");
+            if mime.contains("mp4") {
+                return Some(1);
+            }
+            if mime.contains("mpeg") && !mime.contains("mpegurl") {
+                return Some(2);
+            }
+        }
+        None
+    }
+
+    fn is_preview_transcoding(t: &ScTranscoding) -> bool {
+        t.snipped.unwrap_or(false) || t.url.contains("/preview/")
+    }
+
+    fn select_playable_transcodings(transcodings: &[ScTranscoding]) -> Vec<ScTranscoding> {
+        let mut eligible: Vec<(u8, bool, ScTranscoding)> = transcodings
             .iter()
-            .find(|t| t.format.protocol == "progressive")
-            .or_else(|| {
-                transcodings.iter().find(|t| {
-                    t.format.protocol == "hls"
-                        && t.format
-                            .mime_type
-                            .as_deref()
-                            .map(|m| m.contains("mp4"))
-                            .unwrap_or(false)
-                })
+            .filter_map(|t| {
+                let priority = Self::transcoding_priority(t)?;
+                let is_preview = Self::is_preview_transcoding(t);
+                Some((priority, is_preview, t.clone()))
             })
-            .or_else(|| {
-                transcodings.iter().find(|t| {
-                    t.format.protocol == "hls"
-                        && t.format
-                            .mime_type
-                            .as_deref()
-                            .map(|m| m.contains("mpeg") && !m.contains("mpegurl"))
-                            .unwrap_or(false)
-                })
-            })
-            .ok_or_else(|| {
-                ProviderError::Audio("Track has no playable public stream (Go+ or geo-restricted)".to_string())
-            })?;
+            .collect();
 
-        let mut media_req = self.http.get(&preferred.url).query(&[
-            ("client_id", client_id.as_str()),
-            ("track_authorization", track_auth.as_str()),
-        ]);
-        if let Some(oauth) = self.oauth_token.lock().await.clone() {
-            media_req = media_req.header("Authorization", format!("OAuth {}", oauth));
+        let has_full = eligible.iter().any(|(_, is_preview, _)| !*is_preview);
+        if has_full {
+            eligible.retain(|(_, is_preview, _)| !*is_preview);
         }
 
-        let media_resp = media_req.send().await?;
-        if !media_resp.status().is_success() {
-            return Err(ProviderError::Audio(format!(
-                "SoundCloud stream auth failed ({})",
-                media_resp.status().as_u16()
-            )));
+        eligible.sort_by_key(|(priority, is_preview, _)| (*is_preview, *priority));
+        eligible.into_iter().map(|(_, _, t)| t).collect()
+    }
+
+    async fn resolve_media_stream_url(
+        &self,
+        media_url: &str,
+        client_id: &str,
+        track_auth: &str,
+        oauth_token: Option<&str>,
+    ) -> Result<Result<String, u16>, ProviderError> {
+        let mut query = vec![("client_id", client_id)];
+        if !track_auth.is_empty() {
+            query.push(("track_authorization", track_auth));
         }
-        let stream_resp: ScStreamUrlResponse = media_resp.json().await?;
-        let is_hls = preferred.format.protocol != "progressive";
-        let mime_type = preferred
+
+        let mut req = self.http.get(media_url).query(&query);
+        if let Some(oauth) = oauth_token {
+            req = req.header("Authorization", format!("OAuth {}", oauth));
+        }
+
+        let resp = req.send().await?;
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            return Ok(Err(status));
+        }
+
+        let stream_resp: ScStreamUrlResponse = resp.json().await?;
+        let resolved = stream_resp.url.trim().to_string();
+        if resolved.is_empty() {
+            return Ok(Err(204));
+        }
+        Ok(Ok(resolved))
+    }
+
+    fn build_audio_stream(
+        track_id: &str,
+        transcoding: &ScTranscoding,
+        stream_url: String,
+    ) -> SoundCloudAudioStream {
+        let is_hls = transcoding.format.protocol != "progressive";
+        let mime_type = transcoding
             .format
             .mime_type
             .clone()
@@ -235,12 +276,164 @@ impl SoundCloudProvider {
                 }
             });
 
-        Ok(SoundCloudAudioStream {
+        SoundCloudAudioStream {
             track_id: track_id.to_string(),
-            stream_url: stream_resp.url,
+            stream_url,
             is_hls,
             mime_type,
-        })
+        }
+    }
+
+    /// Resolves a playable SoundCloud audio stream URL (progressive MP3 or HLS fMP4/AAC / MP3)
+    /// for WebView2 MSE / `<audio>` playback, trying public unauthenticated requests first so
+    /// stale OAuth tokens never break public tracks.
+    pub async fn fetch_audio_stream(
+        &self,
+        track_id: &str,
+    ) -> Result<SoundCloudAudioStream, ProviderError> {
+        let (mut client_id, sc_track) = self.fetch_track_metadata(track_id, false).await?;
+        let mut track_auth = sc_track.track_authorization.unwrap_or_default();
+        let initial_transcodings = sc_track
+            .media
+            .map(|m| m.transcodings)
+            .unwrap_or_default();
+
+        let candidates = Self::select_playable_transcodings(&initial_transcodings);
+        if candidates.is_empty() {
+            return Err(ProviderError::Audio(
+                "Track has no playable public stream (Go+ or geo-restricted)".to_string(),
+            ));
+        }
+
+        let oauth_token = self.oauth_token.lock().await.clone();
+        let mut refreshed_transcodings: Option<Vec<ScTranscoding>> = None;
+        let mut last_status: Option<u16> = None;
+
+        for candidate in &candidates {
+            let mut active_candidate = candidate.clone();
+            if let Some(ref fresh_list) = refreshed_transcodings {
+                if let Some(matched) = fresh_list.iter().find(|t| {
+                    t.format.protocol == candidate.format.protocol
+                        && t.format.mime_type == candidate.format.mime_type
+                }) {
+                    active_candidate = matched.clone();
+                }
+            }
+
+            // 1. Always try public request WITHOUT Authorization header first
+            match self
+                .resolve_media_stream_url(&active_candidate.url, &client_id, &track_auth, None)
+                .await?
+            {
+                Ok(stream_url) => {
+                    return Ok(Self::build_audio_stream(
+                        track_id,
+                        &active_candidate,
+                        stream_url,
+                    ));
+                }
+                Err(status) if status == 401 || status == 403 => {
+                    warn!(
+                        "SoundCloud media auth failed ({}) for track {} ({}); retrying with refreshed client_id",
+                        status, track_id, active_candidate.format.protocol
+                    );
+                    last_status = Some(status);
+
+                    // 2. Refresh client_id + track_authorization once and retry WITHOUT OAuth
+                    if refreshed_transcodings.is_none() {
+                        match self.fetch_track_metadata(track_id, true).await {
+                            Ok((fresh_cid, fresh_track)) => {
+                                client_id = fresh_cid;
+                                track_auth = fresh_track.track_authorization.unwrap_or_default();
+                                let fresh_all = fresh_track
+                                    .media
+                                    .map(|m| m.transcodings)
+                                    .unwrap_or_default();
+                                let fresh_playable =
+                                    Self::select_playable_transcodings(&fresh_all);
+                                if let Some(matched) = fresh_playable.iter().find(|t| {
+                                    t.format.protocol == candidate.format.protocol
+                                        && t.format.mime_type == candidate.format.mime_type
+                                }) {
+                                    active_candidate = matched.clone();
+                                }
+                                refreshed_transcodings = Some(fresh_playable);
+
+                                match self
+                                    .resolve_media_stream_url(
+                                        &active_candidate.url,
+                                        &client_id,
+                                        &track_auth,
+                                        None,
+                                    )
+                                    .await?
+                                {
+                                    Ok(stream_url) => {
+                                        return Ok(Self::build_audio_stream(
+                                            track_id,
+                                            &active_candidate,
+                                            stream_url,
+                                        ));
+                                    }
+                                    Err(retry_status) => {
+                                        last_status = Some(retry_status);
+                                        if retry_status != 401 && retry_status != 403 {
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                warn!(
+                                    "Failed to refresh SoundCloud track metadata for {}: {}",
+                                    track_id, err
+                                );
+                            }
+                        }
+                    }
+
+                    // 3. Only if still unauthorized AND an OAuth token exists, retry WITH OAuth
+                    if let Some(ref token) = oauth_token {
+                        match self
+                            .resolve_media_stream_url(
+                                &active_candidate.url,
+                                &client_id,
+                                &track_auth,
+                                Some(token.as_str()),
+                            )
+                            .await?
+                        {
+                            Ok(stream_url) => {
+                                return Ok(Self::build_audio_stream(
+                                    track_id,
+                                    &active_candidate,
+                                    stream_url,
+                                ));
+                            }
+                            Err(oauth_status) => {
+                                warn!(
+                                    "SoundCloud OAuth media fallback failed ({}) for track {}",
+                                    oauth_status, track_id
+                                );
+                                last_status = Some(oauth_status);
+                            }
+                        }
+                    }
+                }
+                Err(status) => {
+                    warn!(
+                        "SoundCloud media request failed ({}) for track {} ({}); trying next transcoding",
+                        status, track_id, active_candidate.format.protocol
+                    );
+                    last_status = Some(status);
+                }
+            }
+        }
+
+        Err(ProviderError::Audio(format!(
+            "SoundCloud stream auth failed ({})",
+            last_status.unwrap_or(401)
+        )))
     }
 
     fn map_sc_track(item: ScTrack) -> Track {
@@ -566,13 +759,14 @@ struct ScMedia {
     transcodings: Vec<ScTranscoding>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ScTranscoding {
     url: String,
     format: ScFormat,
+    snipped: Option<bool>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ScFormat {
     protocol: String,
     mime_type: Option<String>,

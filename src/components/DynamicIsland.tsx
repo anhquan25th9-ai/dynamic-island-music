@@ -105,7 +105,8 @@ export const DynamicIsland: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isExpanded =
-    !forceCollapsed && (isHovered || isPeeking || drawer !== "none");
+    !forceCollapsed &&
+    (isHovered || isPeeking || isLoadingAudio || drawer !== "none");
   const track = playerState.track;
   const isSpotify = playerState.active_source === "spotify";
   const activeCoverUrl =
@@ -618,19 +619,46 @@ export const DynamicIsland: React.FC = () => {
                   <motion.button
                     whileTap={{ scale: SCALE.press }}
                     transition={SPRING.press}
+                    disabled={isLoadingAudio}
                     onClick={() => {
+                      if (isLoadingAudio) return;
                       if (!track && !isSpotify) {
                         setDrawer("search");
                         return;
                       }
                       void togglePlay();
                     }}
-                    aria-label={playerState.is_playing ? "Pause" : "Play"}
-                    title={playerState.is_playing ? "Pause" : "Play"}
-                    className="w-8 h-8 rounded-full bg-white text-black hover:bg-zinc-200 flex items-center justify-center transition-colors duration-150 shadow-md"
+                    aria-label={
+                      isLoadingAudio
+                        ? "Loading audio"
+                        : playerState.is_playing
+                          ? "Pause"
+                          : "Play"
+                    }
+                    title={
+                      isLoadingAudio
+                        ? "Loading audio..."
+                        : playerState.is_playing
+                          ? "Pause"
+                          : "Play"
+                    }
+                    className="w-8 h-8 rounded-full bg-white text-black hover:bg-zinc-200 disabled:opacity-80 flex items-center justify-center transition-colors duration-150 shadow-md"
                   >
                     <AnimatePresence mode="wait" initial={false}>
-                      {playerState.is_playing ? (
+                      {isLoadingAudio ? (
+                        <motion.span
+                          key="loading"
+                          initial={{ opacity: 0, scale: SCALE.icon }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{
+                            opacity: 0,
+                            scale: SCALE.icon,
+                            transition: TRANSITION.swap,
+                          }}
+                          transition={TRANSITION.swap}
+                          className="w-4 h-4 rounded-full border-2 border-black/25 border-t-black animate-spin"
+                        />
+                      ) : playerState.is_playing ? (
                         <motion.span
                           key="pause"
                           initial={{
@@ -770,8 +798,9 @@ export const DynamicIsland: React.FC = () => {
                   >
                     <QuickSearchPanel
                       onPlayTrack={(t) => {
-                        void playTrack(t);
+                        setForceCollapsed(false);
                         setDrawer("none");
+                        void playTrack(t);
                       }}
                     />
                   </motion.div>
@@ -791,8 +820,9 @@ export const DynamicIsland: React.FC = () => {
                   >
                     <QueuePanel
                       onPlayTrack={(t) => {
-                        void playTrack(t);
+                        setForceCollapsed(false);
                         setDrawer("none");
+                        void playTrack(t);
                       }}
                     />
                   </motion.div>

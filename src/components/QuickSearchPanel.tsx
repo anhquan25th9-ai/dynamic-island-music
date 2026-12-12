@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   ipc,
@@ -79,10 +79,12 @@ export const QuickSearchPanel: React.FC<QuickSearchPanelProps> = ({
   });
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const searchSeqRef = useRef(0);
 
   const runSearch = async (rawQuery: string) => {
     const q = rawQuery.trim();
     if (!q) return;
+    const seq = ++searchSeqRef.current;
     setQuery(q);
     setSearchError(null);
 
@@ -104,14 +106,18 @@ export const QuickSearchPanel: React.FC<QuickSearchPanelProps> = ({
     setSearching(true);
     try {
       const res = await ipc.searchAll(q);
+      if (searchSeqRef.current !== seq) return;
       setResults(res);
       if (res.spotify.length === 0 && res.soundcloud.length === 0) {
         setSearchError("Không tìm thấy bài hát. Thử từ khóa khác nhé.");
       }
     } catch (err) {
-      setSearchError(String(err));
+      if (searchSeqRef.current !== seq) return;
+      setSearchError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSearching(false);
+      if (searchSeqRef.current === seq) {
+        setSearching(false);
+      }
     }
   };
 
@@ -180,6 +186,7 @@ export const QuickSearchPanel: React.FC<QuickSearchPanelProps> = ({
           combined.map((item) => (
             <button
               key={`${item.source}-${item.id}`}
+              type="button"
               onClick={() => onPlayTrack(item)}
               className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.08] transition text-left group"
             >
