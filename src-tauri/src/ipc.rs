@@ -201,7 +201,7 @@ pub struct AutoSyncRule {
 #[ts(export, export_to = "../../src/types/generated/")]
 pub struct SoundCloudAudioStream {
     pub track_id: String,
+    pub stream_url: String,
+    pub is_hls: bool,
     pub mime_type: String,
-    pub is_mse_fmp4: bool,
-    pub segments_b64: Vec<String>,
 }

@@ -1,6 +1,4 @@
 use async_trait::async_trait;
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine;
 use regex::Regex;
 use reqwest::Client;
 use serde::Deserialize;
@@ -224,77 +222,24 @@ impl SoundCloudProvider {
             )));
         }
         let stream_resp: ScStreamUrlResponse = media_resp.json().await?;
-
-        if preferred.format.protocol == "progressive" {
-            let bytes = self.http.get(&stream_resp.url).send().await?.bytes().await?;
-            return Ok(SoundCloudAudioStream {
-                track_id: track_id.to_string(),
-                mime_type: "audio/mpeg".to_string(),
-                is_mse_fmp4: false,
-                segments_b64: vec![BASE64.encode(&bytes)],
-            });
-        }
-
-        // Download HLS M3U8 manifest
-        let m3u8_text = self.http.get(&stream_resp.url).send().await?.text().await?;
-        let map_re = Regex::new(r#"#EXT-X-MAP:URI="([^"]+)""#).expect("valid map regex");
-
-        let mut segment_urls: Vec<String> = Vec::new();
-        let has_init_map = if let Some(caps) = map_re.captures(&m3u8_text) {
-            segment_urls.push(caps[1].to_string());
-            true
-        } else {
-            false
-        };
-
-        for line in m3u8_text.lines() {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() && !trimmed.starts_with('#') {
-                segment_urls.push(trimmed.to_string());
-            }
-        }
-
-        if segment_urls.is_empty() {
-            return Err(ProviderError::Audio("Empty HLS playlist from SoundCloud".to_string()));
-        }
-
-        // Download all segments concurrently (up to 10 parallel fetches) preserving exact order
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(10));
-        let mut join_set = tokio::task::JoinSet::new();
-
-        for (idx, seg_url) in segment_urls.into_iter().enumerate() {
-            let client = self.http.clone();
-            let sem = Arc::clone(&semaphore);
-            join_set.spawn(async move {
-                let _permit = sem.acquire().await.ok()?;
-                let bytes = client.get(&seg_url).send().await.ok()?.bytes().await.ok()?;
-                Some((idx, BASE64.encode(&bytes)))
-            });
-        }
-
-        let mut ordered: Vec<(usize, String)> = Vec::new();
-        while let Some(res) = join_set.join_next().await {
-            if let Ok(Some(item)) = res {
-                ordered.push(item);
-            }
-        }
-        ordered.sort_by_key(|(idx, _)| *idx);
-
-        if ordered.is_empty() {
-            return Err(ProviderError::Audio("Failed to download audio segments".to_string()));
-        }
-
+        let is_hls = preferred.format.protocol != "progressive";
         let mime_type = preferred
             .format
             .mime_type
             .clone()
-            .unwrap_or_else(|| r#"audio/mp4; codecs="mp4a.40.2""#.to_string());
+            .unwrap_or_else(|| {
+                if is_hls {
+                    r#"audio/mp4; codecs="mp4a.40.2""#.to_string()
+                } else {
+                    "audio/mpeg".to_string()
+                }
+            });
 
         Ok(SoundCloudAudioStream {
             track_id: track_id.to_string(),
+            stream_url: stream_resp.url,
+            is_hls,
             mime_type,
-            is_mse_fmp4: has_init_map,
-            segments_b64: ordered.into_iter().map(|(_, b64)| b64).collect(),
         })
     }
 

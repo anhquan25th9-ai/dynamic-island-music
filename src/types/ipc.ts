@@ -121,9 +121,9 @@ export interface AutoSyncRule {
 
 export interface SoundCloudAudioStream {
   track_id: string;
+  stream_url: string;
+  is_hls: boolean;
   mime_type: string;
-  is_mse_fmp4: boolean;
-  segments_b64: string[];
 }
 
 export const isTauriRuntime = (): boolean =>
