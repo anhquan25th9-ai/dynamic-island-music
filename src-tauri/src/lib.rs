@@ -249,7 +249,15 @@ async fn get_lyrics(
         if let Some(tid) = track_id.as_deref().filter(|s| !s.trim().is_empty()) {
             if let Ok((bytes, filename, mime)) = player.soundcloud.download_audio_bytes(tid).await {
                 if let Ok(whisper_res) = lyrics
-                    .transcribe_audio_with_groq(&engine.db, tid, bytes, filename, mime)
+                    .transcribe_audio_with_groq(
+                        &engine.db,
+                        tid,
+                        Some(&title),
+                        Some(&artist),
+                        bytes,
+                        filename,
+                        mime,
+                    )
                     .await
                 {
                     if whisper_res.synced || whisper_res.plain_lyrics.is_some() {
@@ -270,13 +278,24 @@ async fn transcribe_lyrics_whisper(
     player: tauri::State<'_, UnifiedPlayer>,
     track_id: String,
 ) -> Result<SyncedLyrics, String> {
+    let state = player.get_state().await;
+    let title = state.track.as_ref().map(|t| t.title.clone());
+    let artist = state.track.as_ref().map(|t| t.artist.clone());
     let (bytes, filename, mime) = player
         .soundcloud
         .download_audio_bytes(&track_id)
         .await
         .map_err(|e| format!("Không tải được audio SoundCloud: {}", e))?;
     lyrics
-        .transcribe_audio_with_groq(&engine.db, &track_id, bytes, filename, mime)
+        .transcribe_audio_with_groq(
+            &engine.db,
+            &track_id,
+            title.as_deref(),
+            artist.as_deref(),
+            bytes,
+            filename,
+            mime,
+        )
         .await
 }
 

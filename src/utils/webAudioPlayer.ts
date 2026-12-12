@@ -8,7 +8,7 @@ export interface WebAudioCallbacks {
   onError?: (message: string) => void;
 }
 
-const LOAD_TIMEOUT_MS = 12_000;
+const LOAD_TIMEOUT_MS = 25_000;
 
 /**
  * Industry-standard HLS + Progressive audio engine powered by `hls.js` inside WebView2.
@@ -301,7 +301,7 @@ class WebAudioPlayer {
         settled = true;
         cleanup();
         reject(new Error("Cached audio load timed out"));
-      }, 6000);
+      }, 15_000);
 
       this.audio.addEventListener("canplay", onCanPlay, { once: true });
       this.audio.addEventListener("error", onError, { once: true });
@@ -379,7 +379,7 @@ class WebAudioPlayer {
         this.activeCancel = cancel;
 
         const timeoutId = window.setTimeout(() => {
-          finishErr("Stream load timed out after 12s");
+          finishErr("Stream load timed out after 25s");
         }, LOAD_TIMEOUT_MS);
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -397,7 +397,7 @@ class WebAudioPlayer {
           if (this.hls !== hls || !data.fatal) return;
 
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            if (networkRetries < 1) {
+            if (networkRetries < 2) {
               networkRetries += 1;
               hls.startLoad();
               return;

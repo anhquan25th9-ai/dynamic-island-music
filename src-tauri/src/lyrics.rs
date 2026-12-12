@@ -15,7 +15,7 @@ const GROQ_KEYRING_ACCOUNT: &str = "groq_api_key";
 const MIN_LYRIC_CONFIDENCE: f64 = 0.84;
 const MIN_TITLE_SIMILARITY: f64 = 0.78;
 const MIN_ARTIST_SIMILARITY: f64 = 0.68;
-const MAX_SYNCED_DURATION_DIFF_SEC: f64 = 8.0;
+const MAX_SYNCED_DURATION_DIFF_SEC: f64 = 5.0;
 
 /// Multi-source synced lyrics client backed by SQLite custom lyrics/offsets,
 /// LRCLIB (https://lrclib.net), NetEase Cloud Music API, and plain-lyrics auto-timing fallback.
@@ -30,9 +30,9 @@ impl LyricsClient {
             http: Client::builder()
                 .user_agent("DynamicIslandMusic/2.0.0 (https://github.com/dynamic-island-music)")
                 .http1_only()
-                .pool_max_idle_per_host(0)
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .timeout(std::time::Duration::from_secs(45))
+                .pool_idle_timeout(std::time::Duration::from_secs(25))
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .timeout(std::time::Duration::from_secs(90))
                 .build()
                 .expect("Failed to build lyrics HTTP client"),
             cache: Arc::new(Mutex::new(HashMap::new())),
@@ -58,13 +58,15 @@ impl LyricsClient {
             .unwrap_or(false)
     }
 
-    /// Tier 1: Transcribes the actual playing audio using Groq Whisper Large-v3-Turbo
-    /// (~1.5s per track, accurate timestamps even for SoundCloud remixes/VN tracks/weird titles)
-    /// and caches the resulting SyncedLyrics permanently in SQLite.
+    /// Tier 1: Transcribes the actual playing audio using FFmpeg vocal-bandpass + mono 16kHz compression
+    /// (cutting bass/kick drums and shrinking 30-min sets to ~7MB) -> Groq Whisper Large-v3-Turbo
+    /// word-level timestamps grouped into natural 5-8 word karaoke phrases, cached permanently in SQLite.
     pub async fn transcribe_audio_with_groq(
         &self,
         db: &SyncDatabase,
         track_id: &str,
+        title: Option<&str>,
+        artist: Option<&str>,
         audio_bytes: Vec<u8>,
         filename: String,
         mime_type: String,
@@ -76,17 +78,46 @@ impl LyricsClient {
                     .to_string()
             })?;
 
-        let file_part = reqwest::multipart::Part::bytes(audio_bytes)
-            .file_name(filename)
-            .mime_str(&mime_type)
+        // Preprocess with FFmpeg (vocal bandpass 200-3600Hz + 16kHz mono 32kbps MP3) if installed
+        let raw_len = audio_bytes.len();
+        let fname_clone = filename.clone();
+        let processed = tokio::task::spawn_blocking(move || {
+            preprocess_audio_for_whisper(&audio_bytes, &fname_clone)
+                .unwrap_or((audio_bytes, fname_clone, mime_type))
+        })
+        .await
+        .map_err(|e| format!("Audio preprocess task failed: {}", e))?;
+
+        let (upload_bytes, upload_filename, upload_mime) = processed;
+        if upload_bytes.is_empty() || raw_len == 0 {
+            return Err("Audio stream is empty".to_string());
+        }
+
+        let file_part = reqwest::multipart::Part::bytes(upload_bytes)
+            .file_name(upload_filename)
+            .mime_str(&upload_mime)
             .map_err(|e| format!("Invalid audio mime: {}", e))?;
 
-        let form = reqwest::multipart::Form::new()
+        let mut form = reqwest::multipart::Form::new()
             .part("file", file_part)
             .text("model", "whisper-large-v3-turbo")
             .text("temperature", "0")
             .text("response_format", "verbose_json")
+            .text("timestamp_granularities[]", "word")
             .text("timestamp_granularities[]", "segment");
+
+        let context_prompt = [title.unwrap_or(""), artist.unwrap_or("")]
+            .into_iter()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" - ");
+        if !context_prompt.is_empty() {
+            form = form.text("prompt", context_prompt.clone());
+        }
+        if looks_vietnamese(title.unwrap_or(""), artist.unwrap_or("")) {
+            form = form.text("language", "vi");
+        }
 
         let resp = self
             .http
@@ -108,29 +139,35 @@ impl LyricsClient {
             .await
             .map_err(|e| format!("Failed to parse Groq Whisper response: {}", e))?;
 
-        let lines: Vec<LyricLine> = payload
+        // Build clean valid speech time ranges from non-hallucinated segments
+        let valid_segments: Vec<&GroqSegment> = payload
             .segments
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|seg| {
-                let text = seg.text.trim().to_string();
-                if text.is_empty() {
-                    return None;
-                }
-                // Filter out Whisper hallucinations on instrumental/reverb stretches
-                if seg.no_speech_prob > 0.65
-                    || seg.avg_logprob < -1.15
-                    || seg.compression_ratio > 2.4
-                    || is_whisper_hallucination(&text)
-                {
-                    return None;
-                }
-                Some(LyricLine {
-                    time_ms: (seg.start.max(0.0) * 1000.0) as u64,
-                    text,
-                })
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .filter(|seg| {
+                let text = seg.text.trim();
+                !text.is_empty()
+                    && seg.no_speech_prob <= 0.65
+                    && seg.avg_logprob >= -1.15
+                    && seg.compression_ratio <= 2.4
+                    && !is_whisper_hallucination(text)
             })
             .collect();
+
+        // Prefer word-level phrase grouping (5-8 words / natural 0.48s pause) for tight karaoke sync
+        let word_lines = build_word_grouped_lines(payload.words.as_deref().unwrap_or(&[]), &valid_segments);
+        let lines: Vec<LyricLine> = if !word_lines.is_empty() {
+            word_lines
+        } else {
+            valid_segments
+                .into_iter()
+                .map(|seg| LyricLine {
+                    time_ms: (seg.start.max(0.0) * 1000.0) as u64,
+                    text: seg.text.trim().to_string(),
+                })
+                .collect()
+        };
 
         let plain = if !lines.is_empty() {
             Some(
@@ -141,7 +178,10 @@ impl LyricsClient {
                     .join("\n"),
             )
         } else {
-            payload.text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+            payload
+                .text
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty() && !is_whisper_hallucination(t))
         };
 
         let result = SyncedLyrics {
@@ -169,7 +209,7 @@ impl LyricsClient {
         duration_ms: u64,
     ) -> Result<SyncedLyrics, String> {
         let clean_title = clean_lyrics_title(title);
-        let key = format!("v3::{}::{}", artist.to_lowercase(), clean_title);
+        let key = format!("v4::{}::{}", artist.to_lowercase(), clean_title);
 
         // 1. Check SQLite custom lyrics & saved offset first
         let mut persisted_offset_ms: i64 = 0;
@@ -181,6 +221,19 @@ impl LyricsClient {
                 }
                 persisted_offset_ms = offset_ms;
             }
+        }
+
+        // Gate 1: Remixes / Mashups / Nonstops / Slowed tracks NEVER match official DB timings.
+        // Skip LRCLIB/NetEase immediately so Tier 1 Vocal-Filtered Whisper handles them cleanly.
+        if is_remix_or_mashup_title(title) {
+            return Ok(SyncedLyrics {
+                track_key: key,
+                lines: Vec::new(),
+                plain_lyrics: None,
+                synced: false,
+                offset_ms: persisted_offset_ms,
+                source_name: None,
+            });
         }
 
         if let Some(mut cached) = self.cache.lock().await.get(&key).cloned() {
@@ -963,11 +1016,21 @@ struct NetEaseLrcBody {
 struct GroqVerboseResponse {
     text: Option<String>,
     segments: Option<Vec<GroqSegment>>,
+    words: Option<Vec<GroqWord>>,
+}
+
+#[derive(Deserialize)]
+struct GroqWord {
+    word: String,
+    start: f64,
+    end: f64,
 }
 
 #[derive(Deserialize)]
 struct GroqSegment {
     start: f64,
+    #[serde(default)]
+    end: f64,
     text: String,
     #[serde(default)]
     no_speech_prob: f64,
@@ -975,6 +1038,180 @@ struct GroqSegment {
     avg_logprob: f64,
     #[serde(default)]
     compression_ratio: f64,
+}
+
+fn is_remix_or_mashup_title(title: &str) -> bool {
+    let f = fold_diacritics(title);
+    const MARKERS: &[&str] = &[
+        "remix",
+        "rmx",
+        "mashup",
+        "2in1",
+        "3in1",
+        "4in1",
+        "nonstop",
+        "nst ",
+        "slowed",
+        "sped up",
+        "speed up",
+        "nightcore",
+        "vietmix",
+        "vinahouse",
+        "proghouse",
+        "dj ",
+        " dj",
+        "lofi",
+        "lo-fi",
+        "reverb",
+    ];
+    MARKERS.iter().any(|m| f.contains(m))
+}
+
+fn looks_vietnamese(title: &str, artist: &str) -> bool {
+    let combined = format!("{} {}", title, artist);
+    // Any Vietnamese-specific accented character is a strong signal
+    if combined.chars().any(|c| {
+        matches!(
+            c,
+            'ă' | 'â' | 'đ' | 'ê' | 'ô' | 'ơ' | 'ư'
+                | 'Ă' | 'Â' | 'Đ' | 'Ê' | 'Ô' | 'Ơ' | 'Ư'
+                | 'ạ' | 'ả' | 'ấ' | 'ầ' | 'ẩ' | 'ẫ' | 'ậ'
+                | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' | 'ẹ' | 'ẻ'
+                | 'ẽ' | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ' | 'ỉ'
+                | 'ị' | 'ọ' | 'ỏ' | 'ố' | 'ồ' | 'ổ' | 'ỗ'
+                | 'ộ' | 'ớ' | 'ờ' | 'ở' | 'ỡ' | 'ợ' | 'ụ'
+                | 'ủ' | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' | 'ỳ'
+                | 'ỵ' | 'ỷ' | 'ỹ'
+        )
+    }) {
+        return true;
+    }
+    let f = fold_diacritics(&combined);
+    const VN_WORDS: &[&str] = &[
+        " anh ", " em ", " yeu ", " tinh ", " nguoi ", " khong ", " vietmix", " thuong ", " nho ",
+    ];
+    let padded = format!(" {} ", f);
+    VN_WORDS.iter().any(|w| padded.contains(w))
+}
+
+/// Runs installed `ffmpeg` (silently, no console window on Windows) to apply a vocal bandpass
+/// filter (200Hz-3600Hz + dynamic normalization) and compress to mono 16kHz 32kbps MP3.
+/// Cuts heavy remix bass/kick drums and shrinks 30-min sets to ~7MB for ultra-fast Groq upload.
+fn preprocess_audio_for_whisper(
+    audio_bytes: &[u8],
+    filename: &str,
+) -> Option<(Vec<u8>, String, String)> {
+    let ext = filename.rsplit('.').next().unwrap_or("m4a");
+    let nonce: u32 = rand::random();
+    let tmp_dir = std::env::temp_dir();
+    let in_path = tmp_dir.join(format!("dim_w_in_{}.{}", nonce, ext));
+    let out_path = tmp_dir.join(format!("dim_w_out_{}.mp3", nonce));
+
+    std::fs::write(&in_path, audio_bytes).ok()?;
+
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args([
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        in_path.to_str()?,
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-af",
+        "highpass=f=200,lowpass=f=3600,dynaudnorm=f=150:g=15",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "32k",
+        out_path.to_str()?,
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+
+    let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
+    let _ = std::fs::remove_file(&in_path);
+    if !ok {
+        let _ = std::fs::remove_file(&out_path);
+        return None;
+    }
+
+    let out_bytes = std::fs::read(&out_path).ok();
+    let _ = std::fs::remove_file(&out_path);
+    let bytes = out_bytes.filter(|b| b.len() > 2_048)?;
+    Some((bytes, "vocal.mp3".to_string(), "audio/mpeg".to_string()))
+}
+
+fn build_word_grouped_lines(words: &[GroqWord], valid_segments: &[&GroqSegment]) -> Vec<LyricLine> {
+    if words.is_empty() {
+        return Vec::new();
+    }
+
+    let mut lines: Vec<LyricLine> = Vec::new();
+    let mut cur_words: Vec<String> = Vec::new();
+    let mut cur_start_ms: u64 = 0;
+    let mut last_end_sec: f64 = 0.0;
+
+    let flush = |cur_words: &mut Vec<String>, cur_start_ms: u64, lines: &mut Vec<LyricLine>| {
+        if cur_words.is_empty() {
+            return;
+        }
+        let joined = cur_words.join(" ").trim().to_string();
+        cur_words.clear();
+        if !joined.is_empty() && !is_whisper_hallucination(&joined) {
+            lines.push(LyricLine {
+                time_ms: cur_start_ms,
+                text: joined,
+            });
+        }
+    };
+
+    for w in words {
+        let token = w.word.trim();
+        if token.is_empty() {
+            continue;
+        }
+        // Keep only words falling inside a verified non-hallucinated speech segment
+        if !valid_segments.is_empty() {
+            let in_valid = valid_segments.iter().any(|s| {
+                let seg_end = if s.end > s.start { s.end } else { s.start + 15.0 };
+                w.start >= s.start - 0.25 && w.start <= seg_end + 0.25
+            });
+            if !in_valid {
+                continue;
+            }
+        }
+
+        let gap = if cur_words.is_empty() {
+            0.0
+        } else {
+            w.start - last_end_sec
+        };
+
+        if !cur_words.is_empty() && (gap > 0.48 || cur_words.len() >= 8) {
+            flush(&mut cur_words, cur_start_ms, &mut lines);
+        }
+
+        if cur_words.is_empty() {
+            cur_start_ms = (w.start.max(0.0) * 1000.0) as u64;
+        }
+        cur_words.push(token.to_string());
+        last_end_sec = w.end.max(w.start);
+
+        if token.ends_with('.') || token.ends_with('?') || token.ends_with('!') || token.ends_with(',') {
+            if cur_words.len() >= 4 {
+                flush(&mut cur_words, cur_start_ms, &mut lines);
+            }
+        }
+    }
+
+    flush(&mut cur_words, cur_start_ms, &mut lines);
+    lines
 }
 
 fn is_whisper_hallucination(text: &str) -> bool {

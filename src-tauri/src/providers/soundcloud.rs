@@ -43,8 +43,8 @@ impl SoundCloudProvider {
                 .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 .http1_only()
                 .pool_idle_timeout(Duration::from_secs(25))
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(30))
+                .connect_timeout(Duration::from_secs(15))
+                .timeout(Duration::from_secs(60))
                 .build()
                 .expect("Failed to build SoundCloud HTTP client"),
             client_id: Arc::new(Mutex::new(cached_client_id)),
@@ -283,12 +283,23 @@ impl SoundCloudProvider {
         let mut client_id = self.ensure_client_id(force_refresh_client_id).await?;
         let url = format!("https://api-v2.soundcloud.com/tracks/{}", track_id);
 
-        let mut resp = self
+        let mut resp = match self
             .http
             .get(&url)
             .query(&[("client_id", client_id.as_str())])
             .send()
-            .await?;
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                self.http
+                    .get(&url)
+                    .query(&[("client_id", client_id.as_str())])
+                    .send()
+                    .await?
+            }
+        };
 
         // Auto-recover if cached client_id expired (401/403)
         if !force_refresh_client_id
@@ -801,13 +812,18 @@ impl SoundCloudProvider {
 
     async fn hydrate_track_values(&self, items: &[serde_json::Value]) -> Vec<Track> {
         let client_id = self.ensure_client_id(false).await.unwrap_or_default();
-        let mut resolved = Vec::new();
+        let ordered_ids: Vec<String> = items
+            .iter()
+            .filter_map(|v| v.get("id").and_then(|id| id.as_u64()).map(|id| id.to_string()))
+            .collect();
+        let mut by_id: HashMap<String, Track> = HashMap::new();
         let mut stub_ids = Vec::new();
 
         for item in items {
             if item.get("title").and_then(|v| v.as_str()).is_some() {
                 if let Ok(sc_track) = serde_json::from_value::<ScTrack>(item.clone()) {
-                    resolved.push(Self::map_sc_track(sc_track));
+                    let mapped = Self::map_sc_track(sc_track);
+                    by_id.insert(mapped.id.clone(), mapped);
                     continue;
                 }
             }
@@ -829,14 +845,19 @@ impl SoundCloudProvider {
                     if let Ok(raw_items) = batch_resp.json::<Vec<serde_json::Value>>().await {
                         for val in raw_items {
                             if let Ok(sc_track) = serde_json::from_value::<ScTrack>(val) {
-                                resolved.push(Self::map_sc_track(sc_track));
+                                let mapped = Self::map_sc_track(sc_track);
+                                by_id.insert(mapped.id.clone(), mapped);
                             }
                         }
                     }
                 }
             }
         }
-        resolved
+
+        ordered_ids
+            .into_iter()
+            .filter_map(|id| by_id.remove(&id))
+            .collect()
     }
 
     /// Fetches the authenticated user's personalized SoundCloud "Daily Drops" system playlist.
