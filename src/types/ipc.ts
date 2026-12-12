@@ -34,6 +34,22 @@ export interface IslandBounds {
   height: number;
 }
 
+export type IslandAlignment = "left" | "center" | "right";
+
+export interface LocalPlaylist {
+  id: string;
+  name: string;
+  source_url: string | null;
+  track_count: number;
+  cover_url: string | null;
+  created_at: string;
+}
+
+export interface ImportedPlaylistResult {
+  playlist: LocalPlaylist;
+  tracks: Track[];
+}
+
 export interface PlaylistSummary {
   id: string;
   source: MusicSource;
@@ -147,6 +163,8 @@ export const ipc = {
   updateIslandBounds: (bounds: IslandBounds) =>
     invoke<void>("update_island_bounds", { bounds }),
   recenterIsland: () => invoke<void>("recenter_island"),
+  setIslandAlignment: (align: IslandAlignment, cycleMonitor: boolean) =>
+    invoke<void>("set_island_alignment", { align, cycleMonitor }),
 
   getPlayerState: () => invoke<PlayerState>("get_player_state"),
   togglePlay: () => invoke<PlayerState>("toggle_play"),
@@ -200,6 +218,15 @@ export const ipc = {
     invoke<void>("record_play_history", { track }),
   getPlayHistory: (limit: number) =>
     invoke<Track[]>("get_play_history", { limit }),
+  resolveSoundcloudUrl: (url: string) =>
+    invoke<Track>("resolve_soundcloud_url", { url }),
+  importPlaylistFromUrl: (url: string) =>
+    invoke<ImportedPlaylistResult>("import_playlist_from_url", { url }),
+  listLocalPlaylists: () => invoke<LocalPlaylist[]>("list_local_playlists"),
+  getLocalPlaylistTracks: (playlistId: string) =>
+    invoke<Track[]>("get_local_playlist_tracks", { playlistId }),
+  deleteLocalPlaylist: (playlistId: string) =>
+    invoke<LocalPlaylist[]>("delete_local_playlist", { playlistId }),
   searchAll: (query: string) =>
     invoke<SearchResults>("search_all", { query }),
   playTrack: (track: Track) => invoke<PlayerState>("play_track", { track }),

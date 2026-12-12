@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tracing::info;
 
-use crate::ipc::{AutoSyncRule, MusicSource, SyncDirection, SyncedLyrics, Track, TrackMapping};
+use crate::ipc::{
+    AutoSyncRule, LocalPlaylist, MusicSource, SyncDirection, SyncedLyrics, Track, TrackMapping,
+};
 
 /// Thread-safe SQLite store for cross-platform track ID mappings (`spotify_id <-> soundcloud_id`)
 /// to prevent duplicate syncing and speed up repeated sync runs.
@@ -23,6 +25,24 @@ impl SyncDatabase {
         let conn = Connection::open(&db_path)
             .map_err(|e| format!("Failed to open SQLite database: {}", e))?;
 
+        Self::init_schema(&conn)?;
+
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self, String> {
+        let conn = Connection::open_in_memory()
+            .map_err(|e| format!("Failed to open in-memory SQLite database: {}", e))?;
+        Self::init_schema(&conn)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    fn init_schema(conn: &Connection) -> Result<(), String> {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -60,13 +80,23 @@ impl SyncDatabase {
                 played_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_play_history_played_at ON play_history(played_at DESC);
+            CREATE TABLE IF NOT EXISTS local_playlists (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                source_url TEXT,
+                cover_url TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS local_playlist_tracks (
+                playlist_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                track_json TEXT NOT NULL,
+                PRIMARY KEY (playlist_id, position)
+            );
             ",
         )
         .map_err(|e| format!("Failed to initialize SQLite schema: {}", e))?;
-
-        Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-        })
+        Ok(())
     }
 
     pub fn find_soundcloud_id(&self, spotify_id: &str) -> Result<Option<String>, String> {
@@ -365,5 +395,189 @@ impl SyncDatabase {
             }
         }
         Ok(tracks)
+    }
+
+    pub fn save_local_playlist(
+        &self,
+        name: &str,
+        source_url: Option<&str>,
+        tracks: &[Track],
+    ) -> Result<LocalPlaylist, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let suffix: u32 = rand::random();
+        let id = format!("pl-{}-{:08x}", chrono::Utc::now().timestamp_millis(), suffix);
+        let cover_url = tracks.iter().find_map(|t| t.cover_url.clone());
+        let created_at = chrono::Utc::now().to_rfc3339();
+
+        conn.execute(
+            "
+            INSERT INTO local_playlists (id, name, source_url, cover_url, created_at)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ",
+            params![id, name, source_url, cover_url, created_at],
+        )
+        .map_err(|e| format!("Failed to save local playlist: {}", e))?;
+
+        for (idx, track) in tracks.iter().enumerate() {
+            let track_json = serde_json::to_string(track)
+                .map_err(|e| format!("Failed to serialize playlist track: {}", e))?;
+            conn.execute(
+                "
+                INSERT INTO local_playlist_tracks (playlist_id, position, track_json)
+                VALUES (?1, ?2, ?3)
+                ",
+                params![id, idx as i64, track_json],
+            )
+            .map_err(|e| format!("Failed to save playlist track: {}", e))?;
+        }
+
+        Ok(LocalPlaylist {
+            id,
+            name: name.to_string(),
+            source_url: source_url.map(|s| s.to_string()),
+            track_count: tracks.len(),
+            cover_url,
+            created_at,
+        })
+    }
+
+    pub fn list_local_playlists(&self) -> Result<Vec<LocalPlaylist>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT p.id, p.name, p.source_url, p.cover_url, p.created_at,
+                        (SELECT COUNT(*) FROM local_playlist_tracks t WHERE t.playlist_id = p.id)
+                 FROM local_playlists p
+                 ORDER BY p.created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(LocalPlaylist {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    source_url: row.get(2)?,
+                    cover_url: row.get(3)?,
+                    created_at: row.get(4)?,
+                    track_count: row.get::<_, i64>(5)?.max(0) as usize,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut playlists = Vec::new();
+        for r in rows {
+            playlists.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(playlists)
+    }
+
+    pub fn get_local_playlist_tracks(&self, playlist_id: &str) -> Result<Vec<Track>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT track_json FROM local_playlist_tracks
+                 WHERE playlist_id = ?1
+                 ORDER BY position ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map(params![playlist_id], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+
+        let mut tracks = Vec::new();
+        for row in rows {
+            let json_str = row.map_err(|e| e.to_string())?;
+            if let Ok(track) = serde_json::from_str::<Track>(&json_str) {
+                tracks.push(track);
+            }
+        }
+        Ok(tracks)
+    }
+
+    pub fn delete_local_playlist(&self, playlist_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        conn.execute(
+            "DELETE FROM local_playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM local_playlists WHERE id = ?1",
+            params![playlist_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_track(id: &str, title: &str, cover_url: Option<&str>) -> Track {
+        Track {
+            id: id.to_string(),
+            source: MusicSource::Soundcloud,
+            title: title.to_string(),
+            artist: "Test Artist".to_string(),
+            album: None,
+            duration_ms: 180_000,
+            cover_url: cover_url.map(|s| s.to_string()),
+            isrc: None,
+            stream_url: None,
+            external_url: None,
+        }
+    }
+
+    #[test]
+    fn local_playlist_crud_roundtrip() {
+        let db = SyncDatabase::open_in_memory().expect("in-memory db");
+        let tracks = vec![
+            sample_track("t1", "First Song", Some("https://example.com/cover1.jpg")),
+            sample_track("t2", "Second Song", None),
+        ];
+
+        let saved = db
+            .save_local_playlist(
+                "Late Night Vibes",
+                Some("https://soundcloud.com/user/sets/late-night"),
+                &tracks,
+            )
+            .expect("save playlist");
+
+        assert_eq!(saved.name, "Late Night Vibes");
+        assert_eq!(saved.track_count, 2);
+        assert_eq!(
+            saved.cover_url.as_deref(),
+            Some("https://example.com/cover1.jpg")
+        );
+
+        let listed = db.list_local_playlists().expect("list playlists");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, saved.id);
+        assert_eq!(listed[0].track_count, 2);
+        assert_eq!(
+            listed[0].source_url.as_deref(),
+            Some("https://soundcloud.com/user/sets/late-night")
+        );
+
+        let loaded_tracks = db
+            .get_local_playlist_tracks(&saved.id)
+            .expect("get playlist tracks");
+        assert_eq!(loaded_tracks.len(), 2);
+        assert_eq!(loaded_tracks[0].id, "t1");
+        assert_eq!(loaded_tracks[0].title, "First Song");
+        assert_eq!(loaded_tracks[1].id, "t2");
+        assert_eq!(loaded_tracks[1].title, "Second Song");
+
+        db.delete_local_playlist(&saved.id)
+            .expect("delete playlist");
+        assert!(db.list_local_playlists().expect("list after delete").is_empty());
+        assert!(db
+            .get_local_playlist_tracks(&saved.id)
+            .expect("tracks after delete")
+            .is_empty());
     }
 }

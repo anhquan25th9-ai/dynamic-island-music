@@ -2,11 +2,12 @@ import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useIslandController } from "../hooks/useIslandController";
 import { useLiveLyrics } from "../hooks/useLiveLyrics";
-import { ipc, isTauriRuntime } from "../types/ipc";
+import { ipc, isTauriRuntime, type IslandAlignment } from "../types/ipc";
 import { extractDominantColor } from "../utils/dominantColor";
 import { BLUR, SCALE, SPRING, TRANSITION } from "../utils/motionTokens";
+import { webAudioPlayer } from "../utils/webAudioPlayer";
 import { AudioVisualizer } from "./AudioVisualizer";
-import { AuthPanel } from "./AuthPanel";
+import { AuthPanel, type IslandAppearance } from "./AuthPanel";
 import {
   CollapseIcon,
   HeartIcon,
@@ -67,6 +68,40 @@ const DRAWER_BUTTONS: Array<{
   { id: "auth", label: "Connect Accounts", Icon: SettingsIcon },
 ];
 
+const DEFAULT_APPEARANCE: IslandAppearance = {
+  theme: "obsidian",
+  opacity: 82,
+  align: "center",
+};
+
+function loadAppearance(): IslandAppearance {
+  try {
+    const raw = localStorage.getItem("island_appearance");
+    if (!raw) return DEFAULT_APPEARANCE;
+    const parsed = JSON.parse(raw) as Partial<IslandAppearance>;
+    const theme =
+      parsed.theme === "obsidian" ||
+      parsed.theme === "oled" ||
+      parsed.theme === "frosted" ||
+      parsed.theme === "ghost"
+        ? parsed.theme
+        : DEFAULT_APPEARANCE.theme;
+    const opacity =
+      typeof parsed.opacity === "number" && Number.isFinite(parsed.opacity)
+        ? Math.min(100, Math.max(25, Math.round(parsed.opacity)))
+        : DEFAULT_APPEARANCE.opacity;
+    const align =
+      parsed.align === "left" ||
+      parsed.align === "center" ||
+      parsed.align === "right"
+        ? parsed.align
+        : DEFAULT_APPEARANCE.align;
+    return { theme, opacity, align };
+  } catch {
+    return DEFAULT_APPEARANCE;
+  }
+}
+
 export const DynamicIsland: React.FC = () => {
   const {
     playerState,
@@ -109,10 +144,37 @@ export const DynamicIsland: React.FC = () => {
       return false;
     }
   });
+  const [appearance, setAppearance] = useState<IslandAppearance>(loadAppearance);
   const [wheelBadge, setWheelBadge] = useState<string | null>(null);
   const wheelTimerRef = useRef<number | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const pillRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleAppearanceChange = (next: IslandAppearance) => {
+    setAppearance(next);
+    try {
+      localStorage.setItem("island_appearance", JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const handleAlignChange = (align: IslandAlignment, cycleMonitor: boolean) => {
+    handleAppearanceChange({ ...appearance, align });
+    if (isTauriRuntime()) {
+      void ipc.setIslandAlignment(align, cycleMonitor).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    if (appearance.align !== "center") {
+      void ipc.setIslandAlignment(appearance.align, false).catch(() => {});
+    }
+    // Only apply saved alignment once on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const isExpanded =
     !forceCollapsed &&
@@ -159,6 +221,33 @@ export const DynamicIsland: React.FC = () => {
       }
     };
   }, []);
+
+  // 60fps Beat-Reactive Lyric Glow via CSS custom property (zero React re-renders)
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    if (!playerState.is_playing || !activeLine) {
+      el.style.setProperty("--lyric-glow", "0.25");
+      return;
+    }
+
+    let rafId = 0;
+    const tick = (t: number) => {
+      const energy = webAudioPlayer.getAudioEnergy();
+      const level =
+        energy > 0.01
+          ? Math.min(1, 0.25 + energy * 0.95)
+          : 0.35 + 0.22 * (0.5 + 0.5 * Math.sin(t * 0.0042));
+      el.style.setProperty("--lyric-glow", level.toFixed(3));
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      el.style.setProperty("--lyric-glow", "0.25");
+    };
+  }, [playerState.is_playing, Boolean(activeLine)]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
@@ -322,8 +411,32 @@ export const DynamicIsland: React.FC = () => {
         : "Bấm 🔍 để tìm & phát nhạc ngay"));
   const needsMarquee = titleText.length > 18;
 
+  const isFrosted = appearance.theme === "frosted";
+  const alpha = Math.min(1, Math.max(0.25, appearance.opacity / 100));
+  const pillBgColor =
+    appearance.theme === "oled"
+      ? `rgba(0, 0, 0, ${alpha})`
+      : appearance.theme === "frosted"
+        ? `rgba(244, 245, 248, ${alpha})`
+        : appearance.theme === "ghost"
+          ? `rgba(12, 12, 16, ${(alpha * 0.55).toFixed(3)})`
+          : `rgba(9, 9, 12, ${alpha})`;
+  const pillBlurClass =
+    appearance.theme === "ghost"
+      ? "backdrop-blur-md"
+      : appearance.theme === "oled"
+        ? "backdrop-blur-xl"
+        : "backdrop-blur-2xl";
+  const primaryTextCls = isFrosted ? "text-zinc-900" : "text-white";
+  const secondaryTextCls = isFrosted ? "text-zinc-600" : "text-zinc-400";
+  const subtleDividerCls = isFrosted ? "bg-black/15" : "bg-white/15";
+  const beatGlowTextShadow = `0 0 calc(8px + 14px * var(--lyric-glow, 0.4)) rgba(${accentRgb}, calc(0.45 + 0.5 * var(--lyric-glow, 0.4))), 0 0 calc(2px + 6px * var(--lyric-glow, 0.4)) rgba(255, 255, 255, calc(0.12 + 0.32 * var(--lyric-glow, 0.4)))`;
+
   return (
-    <div className="w-full h-full flex flex-col items-center justify-start pt-3 pointer-events-none">
+    <div
+      ref={containerRef}
+      className="w-full h-full flex flex-col items-center justify-start pt-3 pointer-events-none"
+    >
       <motion.div
         ref={pillRef}
         onWheel={handleWheel}
@@ -343,11 +456,16 @@ export const DynamicIsland: React.FC = () => {
         }}
         transition={SPRING.morph}
         style={{
+          backgroundColor: pillBgColor,
           boxShadow: isExpanded
-            ? `0 22px 48px -12px rgba(0,0,0,0.9), 0 0 32px -6px rgba(${accentRgb}, 0.44), inset 0 1px 0 rgba(255,255,255,0.16), inset 0 0 0 1px rgba(${accentRgb}, 0.28)`
-            : `0 10px 26px -6px rgba(0,0,0,0.85), 0 0 18px -4px rgba(${accentRgb}, 0.36), inset 0 1px 0 rgba(255,255,255,0.14), inset 0 0 0 1px rgba(255,255,255,0.08)`,
+            ? isFrosted
+              ? `0 22px 48px -12px rgba(0,0,0,0.35), 0 0 28px -6px rgba(${accentRgb}, 0.35), inset 0 1px 0 rgba(255,255,255,0.65), inset 0 0 0 1px rgba(0,0,0,0.12)`
+              : `0 22px 48px -12px rgba(0,0,0,0.9), 0 0 32px -6px rgba(${accentRgb}, 0.44), inset 0 1px 0 rgba(255,255,255,0.16), inset 0 0 0 1px rgba(${accentRgb}, 0.28)`
+            : isFrosted
+              ? `0 10px 26px -6px rgba(0,0,0,0.28), 0 0 16px -4px rgba(${accentRgb}, 0.3), inset 0 1px 0 rgba(255,255,255,0.65), inset 0 0 0 1px rgba(0,0,0,0.10)`
+              : `0 10px 26px -6px rgba(0,0,0,0.85), 0 0 18px -4px rgba(${accentRgb}, 0.36), inset 0 1px 0 rgba(255,255,255,0.14), inset 0 0 0 1px rgba(255,255,255,0.08)`,
         }}
-        className="pointer-events-auto relative overflow-hidden bg-[#09090c]/95 backdrop-blur-2xl text-white"
+        className={`pointer-events-auto relative overflow-hidden ${pillBlurClass} ${primaryTextCls} transition-colors duration-200`}
       >
         {/* Obsidian glass specular top rim & dominant color radial wash */}
         <div
@@ -413,12 +531,20 @@ export const DynamicIsland: React.FC = () => {
 
                 <div className="min-w-0 overflow-hidden">
                   {!showInlineLyric && needsMarquee ? (
-                    <div className="flex whitespace-nowrap animate-marquee text-[11px] font-semibold tracking-[-0.01em] text-zinc-100">
+                    <div
+                      className={`flex whitespace-nowrap animate-marquee text-[11px] font-semibold tracking-[-0.01em] ${
+                        isFrosted ? "text-zinc-900" : "text-zinc-100"
+                      }`}
+                    >
                       <span className="pr-6">{titleText}</span>
                       <span className="pr-6">{titleText}</span>
                     </div>
                   ) : (
-                    <p className="truncate text-[11px] font-semibold tracking-[-0.01em] text-zinc-100">
+                    <p
+                      className={`truncate text-[11px] font-semibold tracking-[-0.01em] ${
+                        isFrosted ? "text-zinc-900" : "text-zinc-100"
+                      }`}
+                    >
                       {titleText}
                     </p>
                   )}
@@ -428,7 +554,7 @@ export const DynamicIsland: React.FC = () => {
               {/* Center: Live Inline Synced Lyric Ribbon OR Artist • -mm:ss */}
               {showInlineLyric && activeLine ? (
                 <>
-                  <span className="w-px h-3.5 bg-white/15 shrink-0" />
+                  <span className={`w-px h-3.5 ${subtleDividerCls} shrink-0`} />
                   <div className="flex-1 min-w-0 overflow-hidden px-1">
                     <AnimatePresence mode="wait" initial={false}>
                       <motion.div
@@ -450,8 +576,10 @@ export const DynamicIsland: React.FC = () => {
                             <span
                               className="pr-8"
                               style={{
-                                color: `rgba(${accentRgb}, 0.98)`,
-                                textShadow: `0 0 10px rgba(${accentRgb}, 0.55)`,
+                                color: isFrosted
+                                  ? `rgb(${accentRgb})`
+                                  : `rgba(${accentRgb}, 0.98)`,
+                                textShadow: beatGlowTextShadow,
                               }}
                             >
                               {activeLine.text}
@@ -459,8 +587,10 @@ export const DynamicIsland: React.FC = () => {
                             <span
                               className="pr-8"
                               style={{
-                                color: `rgba(${accentRgb}, 0.98)`,
-                                textShadow: `0 0 10px rgba(${accentRgb}, 0.55)`,
+                                color: isFrosted
+                                  ? `rgb(${accentRgb})`
+                                  : `rgba(${accentRgb}, 0.98)`,
+                                textShadow: beatGlowTextShadow,
                               }}
                             >
                               {activeLine.text}
@@ -470,8 +600,10 @@ export const DynamicIsland: React.FC = () => {
                           <p
                             className="truncate text-[11px] font-medium tracking-[-0.005em]"
                             style={{
-                              color: `rgba(${accentRgb}, 0.98)`,
-                              textShadow: `0 0 10px rgba(${accentRgb}, 0.55)`,
+                              color: isFrosted
+                                ? `rgb(${accentRgb})`
+                                : `rgba(${accentRgb}, 0.98)`,
+                              textShadow: beatGlowTextShadow,
                             }}
                           >
                             {activeLine.text}
@@ -483,13 +615,19 @@ export const DynamicIsland: React.FC = () => {
                 </>
               ) : showInlineMeta && track ? (
                 <>
-                  <span className="w-px h-3.5 bg-white/15 shrink-0" />
-                  <div className="flex-1 min-w-0 flex items-center gap-1.5 px-1 text-[10.5px] text-zinc-400">
+                  <span className={`w-px h-3.5 ${subtleDividerCls} shrink-0`} />
+                  <div
+                    className={`flex-1 min-w-0 flex items-center gap-1.5 px-1 text-[10.5px] ${secondaryTextCls}`}
+                  >
                     <span className="truncate">{track.artist}</span>
                     {duration > 0 && (
                       <>
-                        <span className="text-zinc-600 shrink-0">•</span>
-                        <span className="font-mono tabular-nums text-zinc-300 shrink-0">
+                        <span className="opacity-50 shrink-0">•</span>
+                        <span
+                          className={`font-mono tabular-nums shrink-0 ${
+                            isFrosted ? "text-zinc-800" : "text-zinc-300"
+                          }`}
+                        >
                           -{formatTime(remainingMs)}
                         </span>
                       </>
@@ -500,7 +638,13 @@ export const DynamicIsland: React.FC = () => {
 
               {/* Right: Live clock + Reactive mini visualizer */}
               <div className="flex items-center gap-2 shrink-0">
-                <span className="text-[10px] font-mono text-zinc-300 tabular-nums pl-1.5 border-l border-white/10">
+                <span
+                  className={`text-[10px] font-mono tabular-nums pl-1.5 border-l ${
+                    isFrosted
+                      ? "text-zinc-700 border-black/15"
+                      : "text-zinc-300 border-white/10"
+                  }`}
+                >
                   {formatClock(now)}
                 </span>
                 <AudioVisualizer
@@ -524,13 +668,19 @@ export const DynamicIsland: React.FC = () => {
               className="relative z-10 h-full w-full p-3.5 flex flex-col justify-between"
             >
               {/* Top Status Bar: Live Clock & Date + Source Switcher Badge */}
-              <div className="flex items-center justify-between mb-2 text-[10px] text-zinc-400">
+              <div
+                className={`flex items-center justify-between mb-2 text-[10px] ${secondaryTextCls}`}
+              >
                 <div className="flex items-center gap-1.5 font-mono tabular-nums">
-                  <span className="text-zinc-100 font-semibold tracking-tight">
+                  <span
+                    className={`font-semibold tracking-tight ${
+                      isFrosted ? "text-zinc-900" : "text-zinc-100"
+                    }`}
+                  >
                     {formatClock(now, true)}
                   </span>
-                  <span className="text-zinc-600">•</span>
-                  <span className="text-zinc-400">{formatDateLabel(now)}</span>
+                  <span className="opacity-50">•</span>
+                  <span className={secondaryTextCls}>{formatDateLabel(now)}</span>
                 </div>
 
                 <motion.button
@@ -597,10 +747,12 @@ export const DynamicIsland: React.FC = () => {
                 </motion.button>
 
                 <div className="flex-1 min-w-0">
-                  <p className="truncate text-[14px] font-semibold tracking-[-0.015em] text-white leading-snug">
+                  <p
+                    className={`truncate text-[14px] font-semibold tracking-[-0.015em] leading-snug ${primaryTextCls}`}
+                  >
                     {titleText}
                   </p>
-                  <p className="truncate text-xs text-zinc-400 mt-0.5">
+                  <p className={`truncate text-xs mt-0.5 ${secondaryTextCls}`}>
                     {artistText}
                   </p>
 
@@ -1036,6 +1188,11 @@ export const DynamicIsland: React.FC = () => {
                       spotifyConnected={playerState.spotify_connected}
                       soundcloudConnected={playerState.soundcloud_connected}
                       onOpenAuth={() => setDrawer("auth")}
+                      onPlayTrack={(t) => {
+                        setForceCollapsed(false);
+                        setDrawer("none");
+                        void playTrack(t);
+                      }}
                     />
                   </motion.div>
                 )}
@@ -1056,6 +1213,9 @@ export const DynamicIsland: React.FC = () => {
                       spotifyConnected={playerState.spotify_connected}
                       soundcloudConnected={playerState.soundcloud_connected}
                       onAuthUpdated={applyAuthStatus}
+                      appearance={appearance}
+                      onAppearanceChange={handleAppearanceChange}
+                      onAlignChange={handleAlignChange}
                     />
                   </motion.div>
                 )}
@@ -1081,9 +1241,12 @@ export const DynamicIsland: React.FC = () => {
             }}
             transition={TRANSITION.panelIn}
             style={{
-              boxShadow: `0 12px 30px -8px rgba(0,0,0,0.85), 0 0 22px -6px rgba(${accentRgb}, 0.32), inset 0 1px 0 rgba(255,255,255,0.12), inset 0 0 0 1px rgba(255,255,255,0.08)`,
+              backgroundColor: pillBgColor,
+              boxShadow: isFrosted
+                ? `0 12px 30px -8px rgba(0,0,0,0.28), 0 0 22px -6px rgba(${accentRgb}, 0.28), inset 0 1px 0 rgba(255,255,255,0.65), inset 0 0 0 1px rgba(0,0,0,0.10)`
+                : `0 12px 30px -8px rgba(0,0,0,0.85), 0 0 22px -6px rgba(${accentRgb}, 0.32), inset 0 1px 0 rgba(255,255,255,0.12), inset 0 0 0 1px rgba(255,255,255,0.08)`,
             }}
-            className="pointer-events-none mt-2 w-[420px] max-w-[92vw] px-4 py-2 rounded-2xl bg-[#09090c]/88 backdrop-blur-2xl text-center overflow-hidden"
+            className={`pointer-events-none mt-2 w-[420px] max-w-[92vw] px-4 py-2 rounded-2xl ${pillBlurClass} text-center overflow-hidden`}
           >
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
@@ -1100,15 +1263,19 @@ export const DynamicIsland: React.FC = () => {
                 className="space-y-0.5"
               >
                 <p
-                  className="truncate text-[12px] font-bold tracking-[-0.01em] text-white leading-snug"
+                  className={`truncate text-[12px] font-bold tracking-[-0.01em] leading-snug ${primaryTextCls}`}
                   style={{
-                    textShadow: `0 0 14px rgba(${accentRgb}, 0.65)`,
+                    textShadow: beatGlowTextShadow,
                   }}
                 >
                   {activeLine.text}
                 </p>
                 {nextLine && (
-                  <p className="truncate text-[10.5px] font-medium text-zinc-400/75 leading-tight">
+                  <p
+                    className={`truncate text-[10.5px] font-medium leading-tight ${
+                      isFrosted ? "text-zinc-600/85" : "text-zinc-400/75"
+                    }`}
+                  >
                     {nextLine.text}
                   </p>
                 )}

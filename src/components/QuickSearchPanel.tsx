@@ -88,6 +88,31 @@ export const QuickSearchPanel: React.FC<QuickSearchPanelProps> = ({
     setQuery(q);
     setSearchError(null);
 
+    // Direct SoundCloud URL paste -> resolve & play immediately
+    if (q.toLowerCase().includes("soundcloud.com/")) {
+      if (!isTauriRuntime()) {
+        onPlayTrack(DEMO_SEARCH_CATALOG[2]);
+        return;
+      }
+
+      setSearching(true);
+      try {
+        const resolved = await ipc.resolveSoundcloudUrl(q);
+        if (searchSeqRef.current !== seq) return;
+        onPlayTrack(resolved);
+      } catch (err) {
+        if (searchSeqRef.current !== seq) return;
+        setSearchError(
+          `Không thể mở link SoundCloud: ${err instanceof Error ? err.message : String(err)}`
+        );
+      } finally {
+        if (searchSeqRef.current === seq) {
+          setSearching(false);
+        }
+      }
+      return;
+    }
+
     if (!isTauriRuntime()) {
       const lower = q.toLowerCase();
       const filtered = DEMO_SEARCH_CATALOG.filter(
@@ -143,7 +168,7 @@ export const QuickSearchPanel: React.FC<QuickSearchPanelProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search Spotify & SoundCloud..."
+            placeholder="Search or paste SoundCloud URL..."
             autoFocus
             className="w-full rounded-xl bg-zinc-900/90 border border-white/10 pl-8 pr-2.5 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
           />

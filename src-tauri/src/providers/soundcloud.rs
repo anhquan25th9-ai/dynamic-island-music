@@ -486,6 +486,246 @@ impl SoundCloudProvider {
             .collect())
     }
 
+    async fn resolve_url_json(&self, url: &str) -> Result<serde_json::Value, ProviderError> {
+        let mut client_id = self.ensure_client_id(false).await?;
+        let endpoint = "https://api-v2.soundcloud.com/resolve";
+
+        let mut resp = self
+            .http
+            .get(endpoint)
+            .query(&[("url", url), ("client_id", client_id.as_str())])
+            .send()
+            .await?;
+
+        if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
+            client_id = self.ensure_client_id(true).await?;
+            resp = self
+                .http
+                .get(endpoint)
+                .query(&[("url", url), ("client_id", client_id.as_str())])
+                .send()
+                .await?;
+        }
+
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let message = resp.text().await.unwrap_or_default();
+            return Err(ProviderError::Api { status, message });
+        }
+
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(ProviderError::from)
+    }
+
+    pub async fn resolve_track_url(&self, url: &str) -> Result<Track, ProviderError> {
+        let trimmed = url.trim();
+        let val = self.resolve_url_json(trimmed).await?;
+        let kind = val.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+
+        match kind {
+            "track" => {
+                let sc_track: ScTrack =
+                    serde_json::from_value(val).map_err(|e| ProviderError::Api {
+                        status: 500,
+                        message: format!("Failed to parse SoundCloud track: {}", e),
+                    })?;
+                Ok(Self::map_sc_track(sc_track))
+            }
+            "playlist" => {
+                let playlist_id = val
+                    .get("id")
+                    .and_then(|v| v.as_u64())
+                    .ok_or_else(|| ProviderError::Api {
+                        status: 500,
+                        message: "SoundCloud playlist missing id".to_string(),
+                    })?;
+                let tracks = self.get_playlist_tracks(&playlist_id.to_string()).await?;
+                tracks.into_iter().next().ok_or_else(|| ProviderError::Api {
+                    status: 404,
+                    message: "SoundCloud playlist has no playable tracks".to_string(),
+                })
+            }
+            other => Err(ProviderError::Api {
+                status: 400,
+                message: format!("Unsupported SoundCloud URL kind: {}", other),
+            }),
+        }
+    }
+
+    pub async fn import_playlist_from_url(
+        &self,
+        url: &str,
+    ) -> Result<(String, Vec<Track>), ProviderError> {
+        let trimmed = url.trim();
+
+        if trimmed.contains("soundcloud.com") {
+            let val = self.resolve_url_json(trimmed).await?;
+            let kind = val.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            return match kind {
+                "playlist" => {
+                    let playlist_id = val
+                        .get("id")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| ProviderError::Api {
+                            status: 500,
+                            message: "SoundCloud playlist missing id".to_string(),
+                        })?;
+                    let title = val
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "SoundCloud Playlist".to_string());
+                    let tracks = self.get_playlist_tracks(&playlist_id.to_string()).await?;
+                    if tracks.is_empty() {
+                        return Err(ProviderError::Api {
+                            status: 404,
+                            message: "SoundCloud playlist has no playable tracks".to_string(),
+                        });
+                    }
+                    Ok((title, tracks))
+                }
+                "track" => {
+                    let sc_track: ScTrack =
+                        serde_json::from_value(val).map_err(|e| ProviderError::Api {
+                            status: 500,
+                            message: format!("Failed to parse SoundCloud track: {}", e),
+                        })?;
+                    let track = Self::map_sc_track(sc_track);
+                    Ok((track.title.clone(), vec![track]))
+                }
+                other => Err(ProviderError::Api {
+                    status: 400,
+                    message: format!("Unsupported SoundCloud URL kind: {}", other),
+                }),
+            };
+        }
+
+        if trimmed.contains("open.spotify.com/playlist/") {
+            let id_re = Regex::new(r#"open\.spotify\.com/playlist/([A-Za-z0-9]+)"#)
+                .expect("valid spotify playlist regex");
+            let playlist_id = id_re
+                .captures(trimmed)
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str().to_string())
+                .ok_or_else(|| ProviderError::Api {
+                    status: 400,
+                    message: "Invalid Spotify playlist URL".to_string(),
+                })?;
+
+            let embed_url = format!("https://open.spotify.com/embed/playlist/{}", playlist_id);
+            let resp = self.http.get(&embed_url).send().await?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let message = resp.text().await.unwrap_or_default();
+                return Err(ProviderError::Api { status, message });
+            }
+
+            let html = resp.text().await?;
+            let next_re = Regex::new(r#"(?s)<script[^>]*id=["']__NEXT_DATA__["'][^>]*>(.*?)</script>"#)
+                .expect("valid next data regex");
+            let json_str = next_re
+                .captures(&html)
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str())
+                .ok_or_else(|| ProviderError::Api {
+                    status: 500,
+                    message: "Unable to locate Spotify embed playlist metadata".to_string(),
+                })?;
+
+            let root: serde_json::Value =
+                serde_json::from_str(json_str).map_err(|e| ProviderError::Api {
+                    status: 500,
+                    message: format!("Failed to parse Spotify embed JSON: {}", e),
+                })?;
+
+            let entity = root
+                .pointer("/props/pageProps/state/data/entity")
+                .ok_or_else(|| ProviderError::Api {
+                    status: 404,
+                    message: "Spotify playlist not found or private".to_string(),
+                })?;
+
+            let playlist_name = entity
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Spotify Playlist".to_string());
+
+            let playlist_cover = entity
+                .pointer("/coverArt/sources/0/url")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+
+            let track_list = entity
+                .get("trackList")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| ProviderError::Api {
+                    status: 404,
+                    message: "Spotify playlist contains no tracks".to_string(),
+                })?;
+
+            let mut tracks = Vec::with_capacity(track_list.len());
+            for (idx, item) in track_list.iter().enumerate() {
+                let title = item
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if title.is_empty() {
+                    continue;
+                }
+                let artist = item
+                    .get("subtitle")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.replace('\u{00a0}', " ").trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Unknown Artist".to_string());
+                let duration_ms = item.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
+                let uri_id = item
+                    .get("uri")
+                    .and_then(|v| v.as_str())
+                    .and_then(|u| u.rsplit(':').next())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                let external_url = uri_id
+                    .as_ref()
+                    .map(|tid| format!("https://open.spotify.com/track/{}", tid));
+                let id = uri_id.unwrap_or_else(|| format!("sp-embed-{}-{}", playlist_id, idx));
+
+                tracks.push(Track {
+                    id,
+                    source: MusicSource::Spotify,
+                    title,
+                    artist,
+                    album: Some(playlist_name.clone()),
+                    duration_ms,
+                    cover_url: playlist_cover.clone(),
+                    isrc: None,
+                    stream_url: None,
+                    external_url,
+                });
+            }
+
+            if tracks.is_empty() {
+                return Err(ProviderError::Api {
+                    status: 404,
+                    message: "Spotify playlist contains no playable tracks".to_string(),
+                });
+            }
+
+            return Ok((playlist_name, tracks));
+        }
+
+        Err(ProviderError::Api {
+            status: 400,
+            message: "Unsupported URL. Paste a SoundCloud or open.spotify.com/playlist URL."
+                .to_string(),
+        })
+    }
+
     fn map_sc_track(item: ScTrack) -> Track {
         let cover_url = item
             .artwork_url

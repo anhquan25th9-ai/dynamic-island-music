@@ -14,9 +14,9 @@ use tauri::{
 use tracing::{info, warn};
 
 use crate::ipc::{
-    AuthStatus, AutoSyncRule, LyricSearchCandidate, MusicSource, PlayerState, PlaylistSummary,
-    QueueState, SearchResults, SoundCloudAudioStream, SyncRequest, SyncedLyrics, Track,
-    TrackMapping, UnmatchedTrackItem,
+    AuthStatus, AutoSyncRule, ImportedPlaylistResult, LocalPlaylist, LyricSearchCandidate,
+    MusicSource, PlayerState, PlaylistSummary, QueueState, SearchResults, SoundCloudAudioStream,
+    SyncRequest, SyncedLyrics, Track, TrackMapping, UnmatchedTrackItem,
 };
 use crate::lyrics::LyricsClient;
 use crate::player::UnifiedPlayer;
@@ -25,7 +25,7 @@ use crate::sync::db::SyncDatabase;
 use crate::sync::engine::SyncEngine;
 use crate::window::{
     position_top_center, recenter_island, set_drawer_lock, set_ignore_cursor_events,
-    spawn_cursor_hit_tester, update_island_bounds, WindowHitState,
+    set_island_alignment, spawn_cursor_hit_tester, update_island_bounds, WindowHitState,
 };
 
 #[tauri::command]
@@ -268,6 +268,59 @@ async fn get_play_history(
 }
 
 #[tauri::command]
+async fn resolve_soundcloud_url(
+    player: tauri::State<'_, UnifiedPlayer>,
+    url: String,
+) -> Result<Track, String> {
+    player
+        .soundcloud
+        .resolve_track_url(&url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_playlist_from_url(
+    player: tauri::State<'_, UnifiedPlayer>,
+    engine: tauri::State<'_, SyncEngine>,
+    url: String,
+) -> Result<ImportedPlaylistResult, String> {
+    let (name, tracks) = player
+        .soundcloud
+        .import_playlist_from_url(&url)
+        .await
+        .map_err(|e| e.to_string())?;
+    let playlist = engine
+        .db
+        .save_local_playlist(&name, Some(url.trim()), &tracks)?;
+    Ok(ImportedPlaylistResult { playlist, tracks })
+}
+
+#[tauri::command]
+async fn list_local_playlists(
+    engine: tauri::State<'_, SyncEngine>,
+) -> Result<Vec<LocalPlaylist>, String> {
+    engine.db.list_local_playlists()
+}
+
+#[tauri::command]
+async fn get_local_playlist_tracks(
+    engine: tauri::State<'_, SyncEngine>,
+    playlist_id: String,
+) -> Result<Vec<Track>, String> {
+    engine.db.get_local_playlist_tracks(&playlist_id)
+}
+
+#[tauri::command]
+async fn delete_local_playlist(
+    engine: tauri::State<'_, SyncEngine>,
+    playlist_id: String,
+) -> Result<Vec<LocalPlaylist>, String> {
+    engine.db.delete_local_playlist(&playlist_id)?;
+    engine.db.list_local_playlists()
+}
+
+#[tauri::command]
 async fn search_all(
     player: tauri::State<'_, UnifiedPlayer>,
     query: String,
@@ -470,6 +523,7 @@ pub fn run() {
             set_drawer_lock,
             update_island_bounds,
             recenter_island,
+            set_island_alignment,
             get_player_state,
             toggle_play,
             next_track,
@@ -494,6 +548,11 @@ pub fn run() {
             get_related_soundcloud_tracks,
             record_play_history,
             get_play_history,
+            resolve_soundcloud_url,
+            import_playlist_from_url,
+            list_local_playlists,
+            get_local_playlist_tracks,
+            delete_local_playlist,
             search_all,
             play_track,
             toggle_like,

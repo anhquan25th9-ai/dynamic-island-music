@@ -25,6 +25,7 @@ class WebAudioPlayer {
   private analyser: AnalyserNode | null = null;
   private freqData: Uint8Array<ArrayBuffer> | null = null;
   private analyserFailed = false;
+  private smoothedEnergy = 0;
 
   constructor() {
     this.audio = document.createElement("audio");
@@ -171,6 +172,44 @@ class WebAudioPlayer {
       return bands;
     } catch {
       return null;
+    }
+  }
+
+  getAudioEnergy(): number {
+    if (
+      !this.hasSource ||
+      this.audio.paused ||
+      this.hls === null ||
+      !this.analyser ||
+      !this.freqData
+    ) {
+      this.smoothedEnergy = 0;
+      return 0;
+    }
+
+    try {
+      this.analyser.getByteFrequencyData(this.freqData);
+      // Bass (bins 0..4) + vocal mid (bins 5..12) energy for beat-reactive lyric glow
+      const bassEnd = Math.min(5, this.freqData.length);
+      const midEnd = Math.min(13, this.freqData.length);
+      let weightedSum = 0;
+      let weightTotal = 0;
+
+      for (let i = 0; i < bassEnd; i++) {
+        weightedSum += this.freqData[i] * 1.35;
+        weightTotal += 1.35;
+      }
+      for (let i = bassEnd; i < midEnd; i++) {
+        weightedSum += this.freqData[i];
+        weightTotal += 1;
+      }
+
+      if (weightTotal === 0) return 0;
+      const raw = Math.min(1, weightedSum / (weightTotal * 200));
+      this.smoothedEnergy = this.smoothedEnergy * 0.62 + raw * 0.38;
+      return Math.min(1, Math.max(0, this.smoothedEnergy));
+    } catch {
+      return 0;
     }
   }
 

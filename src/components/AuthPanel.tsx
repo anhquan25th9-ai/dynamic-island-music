@@ -1,23 +1,65 @@
 import React, { useState } from "react";
 import { motion } from "framer-motion";
-import { ipc, isTauriRuntime, type AuthStatus } from "../types/ipc";
+import {
+  ipc,
+  isTauriRuntime,
+  type AuthStatus,
+  type IslandAlignment,
+} from "../types/ipc";
+import { SCALE, SPRING } from "../utils/motionTokens";
 import { SoundCloudIcon, SpotifyIcon } from "./Icons";
+
+export type IslandTheme = "obsidian" | "oled" | "frosted" | "ghost";
+
+export interface IslandAppearance {
+  theme: IslandTheme;
+  opacity: number;
+  align: IslandAlignment;
+}
+
+const THEME_OPTIONS: Array<{ id: IslandTheme; label: string }> = [
+  { id: "obsidian", label: "Obsidian" },
+  { id: "oled", label: "OLED" },
+  { id: "frosted", label: "Frosted" },
+  { id: "ghost", label: "Ghost" },
+];
+
+const ALIGN_OPTIONS: Array<{ id: IslandAlignment; label: string }> = [
+  { id: "left", label: "Left" },
+  { id: "center", label: "Center" },
+  { id: "right", label: "Right" },
+];
 
 interface AuthPanelProps {
   spotifyConnected: boolean;
   soundcloudConnected: boolean;
   onAuthUpdated: (status: AuthStatus) => void;
+  appearance: IslandAppearance;
+  onAppearanceChange: (next: IslandAppearance) => void;
+  onAlignChange: (align: IslandAlignment, cycleMonitor: boolean) => void;
 }
 
 export const AuthPanel: React.FC<AuthPanelProps> = ({
   spotifyConnected,
   soundcloudConnected,
   onAuthUpdated,
+  appearance,
+  onAppearanceChange,
+  onAlignChange,
 }) => {
   const [spotifyClientId, setSpotifyClientId] = useState("");
   const [soundcloudToken, setSoundcloudToken] = useState("");
   const [busy, setBusy] = useState<"spotify" | "soundcloud" | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  const isFrosted = appearance.theme === "frosted";
+  const cardCls = isFrosted
+    ? "rounded-xl bg-black/[0.05] border border-black/10 p-2.5 space-y-2"
+    : "rounded-xl bg-white/[0.04] border border-white/10 p-2.5 space-y-2";
+  const inputCls = isFrosted
+    ? "flex-1 rounded-lg bg-white/80 border border-black/15 px-2 py-1 text-[11px] text-zinc-900 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500"
+    : "flex-1 rounded-lg bg-zinc-900/90 border border-white/10 px-2 py-1 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30";
+  const mutedTextCls = isFrosted ? "text-zinc-600" : "text-zinc-400";
 
   const handleConnectSpotify = async () => {
     if (!isTauriRuntime()) return;
@@ -74,10 +116,121 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -6 }}
       transition={{ duration: 0.2 }}
-      className="mt-2.5 pt-2.5 border-t border-white/10 text-xs text-zinc-200 space-y-2.5"
+      className={`mt-2.5 pt-2.5 border-t h-[196px] overflow-y-auto pr-1 text-xs space-y-2 ${
+        isFrosted
+          ? "border-black/10 text-zinc-900"
+          : "border-white/10 text-zinc-200"
+      }`}
     >
+      {/* Appearance & Position */}
+      <div className={cardCls}>
+        <div className="flex items-center justify-between">
+          <span className="font-semibold text-[11px] tracking-tight">
+            Appearance &amp; Position
+          </span>
+          <span className={`text-[10px] font-mono tabular-nums ${mutedTextCls}`}>
+            {appearance.opacity}%
+          </span>
+        </div>
+
+        {/* Theme Pills */}
+        <div className="grid grid-cols-4 gap-1">
+          {THEME_OPTIONS.map(({ id, label }) => {
+            const active = appearance.theme === id;
+            return (
+              <motion.button
+                key={id}
+                type="button"
+                whileTap={{ scale: SCALE.press }}
+                transition={SPRING.press}
+                onClick={() => onAppearanceChange({ ...appearance, theme: id })}
+                className={`py-1 px-1.5 rounded-lg text-[10px] font-medium transition-colors duration-150 border ${
+                  active
+                    ? isFrosted
+                      ? "bg-zinc-900 text-white border-zinc-900"
+                      : "bg-white text-black border-white"
+                    : isFrosted
+                      ? "bg-black/[0.04] text-zinc-700 border-black/10 hover:bg-black/10"
+                      : "bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10"
+                }`}
+              >
+                {label}
+              </motion.button>
+            );
+          })}
+        </div>
+
+        {/* Glass Opacity Slider (25% - 100%) */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[10px]">
+            <span className={mutedTextCls}>Độ trong suốt nền</span>
+            <span className="font-mono tabular-nums font-medium">
+              {appearance.opacity}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min={25}
+            max={100}
+            step={1}
+            aria-label="Glass Opacity"
+            value={appearance.opacity}
+            onChange={(e) =>
+              onAppearanceChange({
+                ...appearance,
+                opacity: Number(e.target.value),
+              })
+            }
+            className={`w-full h-1.5 cursor-pointer ${
+              isFrosted ? "accent-zinc-900" : "accent-white"
+            }`}
+          />
+        </div>
+
+        {/* Position & Monitor Buttons */}
+        <div className="grid grid-cols-4 gap-1">
+          {ALIGN_OPTIONS.map(({ id, label }) => {
+            const active = appearance.align === id;
+            return (
+              <motion.button
+                key={id}
+                type="button"
+                whileTap={{ scale: SCALE.press }}
+                transition={SPRING.press}
+                onClick={() => onAlignChange(id, false)}
+                className={`py-1 px-1.5 rounded-lg text-[10px] font-medium transition-colors duration-150 border ${
+                  active
+                    ? isFrosted
+                      ? "bg-zinc-900 text-white border-zinc-900"
+                      : "bg-white text-black border-white"
+                    : isFrosted
+                      ? "bg-black/[0.04] text-zinc-700 border-black/10 hover:bg-black/10"
+                      : "bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10"
+                }`}
+              >
+                {label}
+              </motion.button>
+            );
+          })}
+          <motion.button
+            type="button"
+            whileTap={{ scale: SCALE.press }}
+            transition={SPRING.press}
+            onClick={() => onAlignChange(appearance.align, true)}
+            title="Move island to next monitor"
+            className={`py-1 px-1 rounded-lg text-[9.5px] font-medium transition-colors duration-150 border truncate ${
+              isFrosted
+                ? "bg-black/[0.04] text-zinc-700 border-black/10 hover:bg-black/10"
+                : "bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10"
+            }`}
+          >
+            Next Mon
+          </motion.button>
+        </div>
+      </div>
+
       {/* Spotify PKCE */}
-      <div className="rounded-xl bg-white/[0.04] border border-white/10 p-2.5 space-y-1.5">
+      <div className={cardCls}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 font-medium text-[11px]">
             <SpotifyIcon className="w-3.5 h-3.5 text-spotify" />
@@ -92,7 +245,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
               Disconnect
             </button>
           ) : (
-            <span className="text-[10px] text-zinc-500">Not connected</span>
+            <span className={`text-[10px] ${mutedTextCls}`}>Not connected</span>
           )}
         </div>
         {!spotifyConnected && (
@@ -102,7 +255,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
               value={spotifyClientId}
               onChange={(e) => setSpotifyClientId(e.target.value)}
               placeholder="Spotify App Client ID"
-              className="flex-1 rounded-lg bg-zinc-900/90 border border-white/10 px-2 py-1 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-spotify/60"
+              className={inputCls}
             />
             <button
               onClick={handleConnectSpotify}
@@ -116,16 +269,16 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
       </div>
 
       {/* SoundCloud */}
-      <div className="rounded-xl bg-white/[0.04] border border-white/10 p-2.5 space-y-1.5">
+      <div className={cardCls}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 font-medium text-[11px]">
             <SoundCloudIcon className="w-3.5 h-3.5 text-soundcloud" />
             <span>SoundCloud</span>
           </div>
           {soundcloudConnected ? (
-            <span className="text-[10px] text-emerald-400">Ready</span>
+            <span className="text-[10px] text-emerald-500 font-medium">Ready</span>
           ) : (
-            <span className="text-[10px] text-zinc-500">Auto or OAuth</span>
+            <span className={`text-[10px] ${mutedTextCls}`}>Auto or OAuth</span>
           )}
         </div>
         <div className="flex gap-1.5">
@@ -134,7 +287,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
             value={soundcloudToken}
             onChange={(e) => setSoundcloudToken(e.target.value)}
             placeholder="Optional oauth_token (for personal playlists)"
-            className="flex-1 rounded-lg bg-zinc-900/90 border border-white/10 px-2 py-1 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-soundcloud/60"
+            className={inputCls}
           />
           <button
             onClick={handleConnectSoundCloud}
@@ -147,7 +300,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
       </div>
 
       {statusMsg && (
-        <p className="text-[10px] text-zinc-400 truncate" title={statusMsg}>
+        <p className={`text-[10px] truncate ${mutedTextCls}`} title={statusMsg}>
           {statusMsg}
         </p>
       )}

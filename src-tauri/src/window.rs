@@ -10,6 +10,7 @@ pub struct WindowHitState {
     pub bounds: Arc<Mutex<IslandBounds>>,
     pub is_ignoring: Arc<Mutex<bool>>,
     pub drawer_locked: Arc<Mutex<bool>>,
+    pub monitor_index: Arc<Mutex<Option<usize>>>,
 }
 
 impl Default for WindowHitState {
@@ -18,23 +19,42 @@ impl Default for WindowHitState {
             bounds: Arc::new(Mutex::new(IslandBounds::default())),
             is_ignoring: Arc::new(Mutex::new(true)),
             drawer_locked: Arc::new(Mutex::new(false)),
+            monitor_index: Arc::new(Mutex::new(None)),
         }
     }
 }
 
-/// Centers the overlay window horizontally at the top edge of the primary (or current) monitor.
-pub fn position_top_center(window: &WebviewWindow) -> Result<(), String> {
-    let monitor = window
-        .current_monitor()
-        .map_err(|e| e.to_string())?
-        .or_else(|| window.primary_monitor().ok().flatten())
-        .ok_or_else(|| "No active monitor detected".to_string())?;
+/// Positions the overlay window at the top edge of the chosen (or current) monitor,
+/// aligned horizontally to `"left"`, `"center"`, or `"right"` (24px margin on left/right).
+pub fn position_window_aligned(
+    window: &WebviewWindow,
+    align: &str,
+    monitor_index: Option<usize>,
+) -> Result<(), String> {
+    let monitor = if let Some(idx) = monitor_index {
+        let monitors = window.available_monitors().map_err(|e| e.to_string())?;
+        if !monitors.is_empty() {
+            Some(monitors[idx % monitors.len()].clone())
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+    .or_else(|| window.current_monitor().ok().flatten())
+    .or_else(|| window.primary_monitor().ok().flatten())
+    .ok_or_else(|| "No active monitor detected".to_string())?;
 
     let monitor_pos = monitor.position();
     let monitor_size = monitor.size();
     let window_size = window.outer_size().map_err(|e| e.to_string())?;
+    let margin = (24.0 * monitor.scale_factor()).round() as i32;
 
-    let x = monitor_pos.x + ((monitor_size.width as i32 - window_size.width as i32) / 2);
+    let x = match align {
+        "left" => monitor_pos.x + margin,
+        "right" => monitor_pos.x + monitor_size.width as i32 - window_size.width as i32 - margin,
+        _ => monitor_pos.x + ((monitor_size.width as i32 - window_size.width as i32) / 2),
+    };
     let y = monitor_pos.y;
 
     window
@@ -42,12 +62,18 @@ pub fn position_top_center(window: &WebviewWindow) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     debug!(
-        "Positioned Dynamic Island at ({}, {}) on monitor {:?}",
+        "Positioned Dynamic Island ({}) at ({}, {}) on monitor {:?}",
+        align,
         x,
         y,
         monitor.name()
     );
     Ok(())
+}
+
+/// Centers the overlay window horizontally at the top edge of the primary (or current) monitor.
+pub fn position_top_center(window: &WebviewWindow) -> Result<(), String> {
+    position_window_aligned(window, "center", None)
 }
 
 /// Lightweight cursor hit-tester that toggles `set_ignore_cursor_events` cleanly:
@@ -191,4 +217,55 @@ pub fn recenter_island(app: AppHandle) -> Result<(), String> {
         .get_webview_window("main")
         .ok_or_else(|| "Main window not found".to_string())?;
     position_top_center(&window)
+}
+
+#[tauri::command]
+pub fn set_island_alignment(
+    app: AppHandle,
+    state: tauri::State<'_, WindowHitState>,
+    align: String,
+    cycle_monitor: bool,
+) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window not found".to_string())?;
+
+    let monitor_idx = if cycle_monitor {
+        let monitors = window.available_monitors().map_err(|e| e.to_string())?;
+        let count = monitors.len().max(1);
+        let mut guard = state
+            .monitor_index
+            .lock()
+            .map_err(|_| "Failed to acquire monitor lock".to_string())?;
+        let next = match *guard {
+            Some(curr) => (curr + 1) % count,
+            None => {
+                // Start cycling from the monitor after the current one if multiple exist
+                let current_name = window
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .and_then(|m| m.name().cloned());
+                let current_idx = current_name
+                    .as_deref()
+                    .and_then(|name| {
+                        monitors
+                            .iter()
+                            .position(|m| m.name().map(|n| n.as_str()) == Some(name))
+                    })
+                    .unwrap_or(0);
+                (current_idx + 1) % count
+            }
+        };
+        *guard = Some(next);
+        Some(next)
+    } else {
+        state
+            .monitor_index
+            .lock()
+            .ok()
+            .and_then(|guard| *guard)
+    };
+
+    position_window_aligned(&window, &align, monitor_idx)
 }

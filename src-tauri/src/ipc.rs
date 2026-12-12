@@ -219,3 +219,21 @@ pub struct SoundCloudAudioStream {
     pub is_hls: bool,
     pub mime_type: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../src/types/generated/")]
+pub struct LocalPlaylist {
+    pub id: String,
+    pub name: String,
+    pub source_url: Option<String>,
+    pub track_count: usize,
+    pub cover_url: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../src/types/generated/")]
+pub struct ImportedPlaylistResult {
+    pub playlist: LocalPlaylist,
+    pub tracks: Vec<Track>,
+}

@@ -4,21 +4,29 @@ import {
   ipc,
   isTauriRuntime,
   type AutoSyncRule,
+  type LocalPlaylist,
   type PlaylistSummary,
   type SyncDirection,
   type SyncProgressEvent,
   type Track,
   type UnmatchedTrackItem,
 } from "../types/ipc";
-import { SoundCloudIcon, SpotifyIcon, SwapIcon, SyncIcon } from "./Icons";
+import {
+  PlayIcon,
+  SoundCloudIcon,
+  SpotifyIcon,
+  SwapIcon,
+  SyncIcon,
+} from "./Icons";
 
-type SyncSubTab = "manual" | "auto" | "review";
+type SyncSubTab = "import" | "manual" | "auto" | "review";
 
-interface SyncDrawerProps {
+export interface SyncDrawerProps {
   syncProgress: SyncProgressEvent | null;
   spotifyConnected: boolean;
   soundcloudConnected: boolean;
   onOpenAuth: () => void;
+  onPlayTrack?: (track: Track) => void;
 }
 
 const DEMO_UNMATCHED: UnmatchedTrackItem[] = [
@@ -72,8 +80,16 @@ export const SyncDrawer: React.FC<SyncDrawerProps> = ({
   spotifyConnected,
   soundcloudConnected,
   onOpenAuth,
+  onPlayTrack,
 }) => {
-  const [subTab, setSubTab] = useState<SyncSubTab>("manual");
+  const [subTab, setSubTab] = useState<SyncSubTab>("import");
+  const [importUrl, setImportUrl] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [localPlaylists, setLocalPlaylists] = useState<LocalPlaylist[]>([]);
+  const [playingPlaylistId, setPlayingPlaylistId] = useState<string | null>(
+    null
+  );
   const [direction, setDirection] = useState<SyncDirection>(
     "spotify_to_soundcloud"
   );
@@ -151,6 +167,16 @@ export const SyncDrawer: React.FC<SyncDrawerProps> = ({
           last_run_at: null,
         },
       ]);
+      setLocalPlaylists([
+        {
+          id: "local-demo-1",
+          name: "Chill Night Coding",
+          source_url: "https://open.spotify.com/playlist/demo",
+          track_count: 14,
+          cover_url: null,
+          created_at: new Date().toISOString(),
+        },
+      ]);
       return;
     }
 
@@ -159,19 +185,21 @@ export const SyncDrawer: React.FC<SyncDrawerProps> = ({
       setLoading(true);
       setError(null);
       try {
-        const [sp, sc, rules, pending] = await Promise.all([
+        const [sp, sc, rules, pending, locals] = await Promise.all([
           spotifyConnected ? ipc.getPlaylists("spotify").catch(() => []) : [],
           soundcloudConnected
             ? ipc.getPlaylists("soundcloud").catch(() => [])
             : [],
           ipc.listAutoSyncRules().catch(() => []),
           ipc.getUnmatchedTracks().catch(() => []),
+          ipc.listLocalPlaylists().catch(() => []),
         ]);
         if (!cancelled) {
           setSpotifyPlaylists(sp);
           setSoundcloudPlaylists(sc);
           setAutoRules(rules);
           setUnmatched(pending);
+          setLocalPlaylists(locals);
         }
       } catch (err) {
         if (!cancelled) setError(String(err));
@@ -284,6 +312,81 @@ export const SyncDrawer: React.FC<SyncDrawerProps> = ({
     setUnmatched(remaining);
   };
 
+  const handleImportPlaylist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const url = importUrl.trim();
+    if (!url) return;
+    setImportError(null);
+
+    if (!isTauriRuntime()) {
+      const demoPl: LocalPlaylist = {
+        id: `local-${Date.now()}`,
+        name: url.includes("spotify.com")
+          ? "Imported Spotify Mix"
+          : "Imported SoundCloud Set",
+        source_url: url,
+        track_count: 12,
+        cover_url: null,
+        created_at: new Date().toISOString(),
+      };
+      setLocalPlaylists((prev) => [demoPl, ...prev]);
+      setImportUrl("");
+      return;
+    }
+
+    setImporting(true);
+    try {
+      const res = await ipc.importPlaylistFromUrl(url);
+      setLocalPlaylists((prev) => [
+        res.playlist,
+        ...prev.filter((p) => p.id !== res.playlist.id),
+      ]);
+      setImportUrl("");
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handlePlayLocalPlaylist = async (playlist: LocalPlaylist) => {
+    if (!onPlayTrack) return;
+    setImportError(null);
+
+    if (!isTauriRuntime()) {
+      onPlayTrack(DEMO_UNMATCHED[0].candidates[0]);
+      return;
+    }
+
+    setPlayingPlaylistId(playlist.id);
+    try {
+      const tracks = await ipc.getLocalPlaylistTracks(playlist.id);
+      if (tracks.length === 0) {
+        setImportError("Playlist này chưa có bài hát nào.");
+        return;
+      }
+      onPlayTrack(tracks[0]);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPlayingPlaylistId(null);
+    }
+  };
+
+  const handleDeleteLocalPlaylist = async (playlistId: string) => {
+    setImportError(null);
+    if (!isTauriRuntime()) {
+      setLocalPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+      return;
+    }
+    try {
+      const remaining = await ipc.deleteLocalPlaylist(playlistId);
+      setLocalPlaylists(remaining);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const isRunning = activeProgress?.status === "running";
   const pct =
     activeProgress && activeProgress.total > 0
@@ -303,6 +406,7 @@ export const SyncDrawer: React.FC<SyncDrawerProps> = ({
         <div className="flex items-center gap-1 bg-white/[0.04] p-0.5 rounded-lg border border-white/10">
           {(
             [
+              ["import", "Import URL"],
               ["manual", "Sync Now"],
               ["auto", `Auto (${autoRules.length})`],
               ["review", `Review (${unmatched.length})`],
@@ -310,6 +414,7 @@ export const SyncDrawer: React.FC<SyncDrawerProps> = ({
           ).map(([id, label]) => (
             <button
               key={id}
+              type="button"
               onClick={() => setSubTab(id)}
               className={`px-2 py-0.5 rounded-md text-[10px] font-medium transition ${
                 subTab === id
@@ -322,8 +427,9 @@ export const SyncDrawer: React.FC<SyncDrawerProps> = ({
           ))}
         </div>
 
-        {subTab !== "review" && (
+        {subTab !== "review" && subTab !== "import" && (
           <button
+            type="button"
             onClick={handleFlip}
             disabled={isRunning}
             className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/5 hover:bg-white/10 text-[10px] text-zinc-300 transition disabled:opacity-40"
@@ -342,6 +448,90 @@ export const SyncDrawer: React.FC<SyncDrawerProps> = ({
           </button>
         )}
       </div>
+
+      {/* TAB 0: Import Playlist from URL (zero login required) */}
+      {subTab === "import" && (
+        <div className="space-y-2 flex-1 flex flex-col min-h-0">
+          <form
+            onSubmit={handleImportPlaylist}
+            className="flex items-center gap-1.5"
+          >
+            <input
+              type="text"
+              value={importUrl}
+              onChange={(e) => setImportUrl(e.target.value)}
+              placeholder="Paste Spotify or SoundCloud playlist URL..."
+              className="flex-1 rounded-lg bg-zinc-900/90 border border-white/10 px-2.5 py-1 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+            />
+            <button
+              type="submit"
+              disabled={importing || !importUrl.trim()}
+              className="px-2.5 py-1 rounded-lg bg-white text-black text-[10px] font-semibold hover:bg-zinc-200 transition disabled:opacity-40 shrink-0"
+            >
+              {importing ? "..." : "Import"}
+            </button>
+          </form>
+
+          {importError && (
+            <p
+              className="text-[10px] text-rose-400 truncate"
+              title={importError}
+            >
+              {importError}
+            </p>
+          )}
+
+          <div className="flex-1 overflow-y-auto space-y-1 pr-1">
+            {localPlaylists.length === 0 ? (
+              <p className="text-[11px] text-zinc-500 text-center py-5">
+                Dán link playlist Spotify hoặc SoundCloud để lưu & phát ngay —
+                không cần đăng nhập!
+              </p>
+            ) : (
+              localPlaylists.map((pl) => (
+                <div
+                  key={pl.id}
+                  className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-white/[0.04] border border-white/10 hover:bg-white/[0.07] transition"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {pl.source_url?.includes("spotify.com") ? (
+                      <SpotifyIcon className="w-3.5 h-3.5 text-spotify shrink-0" />
+                    ) : (
+                      <SoundCloudIcon className="w-3.5 h-3.5 text-soundcloud shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-medium text-zinc-100 truncate">
+                        {pl.name}
+                      </p>
+                      <p className="text-[9px] text-zinc-400">
+                        {pl.track_count} tracks
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={playingPlaylistId === pl.id || !onPlayTrack}
+                      onClick={() => void handlePlayLocalPlaylist(pl)}
+                      className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-white text-black text-[10px] font-semibold hover:bg-zinc-200 transition disabled:opacity-40"
+                    >
+                      <PlayIcon className="w-2.5 h-2.5" />
+                      {playingPlaylistId === pl.id ? "..." : "Play"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteLocalPlaylist(pl.id)}
+                      className="px-1.5 py-0.5 rounded-md text-[10px] text-rose-400 hover:bg-rose-500/15 transition"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
 
       {/* TAB 1: Manual Sync */}
       {subTab === "manual" && (
