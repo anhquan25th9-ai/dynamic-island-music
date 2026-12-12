@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tracing::info;
 
-use crate::ipc::{AutoSyncRule, SyncDirection, TrackMapping};
+use crate::ipc::{AutoSyncRule, MusicSource, SyncDirection, SyncedLyrics, Track, TrackMapping};
 
 /// Thread-safe SQLite store for cross-platform track ID mappings (`spotify_id <-> soundcloud_id`)
 /// to prevent duplicate syncing and speed up repeated sync runs.
@@ -47,6 +47,19 @@ impl SyncDatabase {
                 enabled INTEGER NOT NULL DEFAULT 1,
                 last_run_at TEXT
             );
+            CREATE TABLE IF NOT EXISTS custom_lyrics (
+                track_id TEXT PRIMARY KEY,
+                lyrics_json TEXT NOT NULL,
+                offset_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS play_history (
+                track_id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                track_json TEXT NOT NULL,
+                played_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_play_history_played_at ON play_history(played_at DESC);
             ",
         )
         .map_err(|e| format!("Failed to initialize SQLite schema: {}", e))?;
@@ -220,5 +233,137 @@ impl SyncDatabase {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn get_custom_lyrics(&self, track_id: &str) -> Result<Option<(SyncedLyrics, i64)>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let row: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT lyrics_json, offset_ms FROM custom_lyrics WHERE track_id = ?1",
+                params![track_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        match row {
+            Some((lyrics_json, offset_ms)) => {
+                let mut lyrics: SyncedLyrics = serde_json::from_str(&lyrics_json)
+                    .map_err(|e| format!("Failed to deserialize custom lyrics: {}", e))?;
+                lyrics.offset_ms = offset_ms;
+                Ok(Some((lyrics, offset_ms)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn save_custom_lyrics(
+        &self,
+        track_id: &str,
+        lyrics: &SyncedLyrics,
+        offset_ms: i64,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let mut to_store = lyrics.clone();
+        to_store.offset_ms = offset_ms;
+        let lyrics_json = serde_json::to_string(&to_store)
+            .map_err(|e| format!("Failed to serialize custom lyrics: {}", e))?;
+        let now = chrono::Utc::now().to_rfc3339();
+
+        conn.execute(
+            "
+            INSERT INTO custom_lyrics (track_id, lyrics_json, offset_ms, updated_at)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(track_id) DO UPDATE SET
+                lyrics_json = excluded.lyrics_json,
+                offset_ms = excluded.offset_ms,
+                updated_at = excluded.updated_at
+            ",
+            params![track_id, lyrics_json, offset_ms, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn save_lyric_offset(&self, track_id: &str, offset_ms: i64) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let updated = conn
+            .execute(
+                "UPDATE custom_lyrics SET offset_ms = ?1, updated_at = ?2 WHERE track_id = ?3",
+                params![offset_ms, now, track_id],
+            )
+            .map_err(|e| e.to_string())?;
+
+        if updated == 0 {
+            let placeholder = SyncedLyrics {
+                track_key: track_id.to_string(),
+                lines: Vec::new(),
+                plain_lyrics: None,
+                synced: false,
+                offset_ms,
+                source_name: None,
+            };
+            let lyrics_json = serde_json::to_string(&placeholder)
+                .map_err(|e| format!("Failed to serialize offset placeholder: {}", e))?;
+            conn.execute(
+                "
+                INSERT INTO custom_lyrics (track_id, lyrics_json, offset_ms, updated_at)
+                VALUES (?1, ?2, ?3, ?4)
+                ",
+                params![track_id, lyrics_json, offset_ms, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn record_play_history(&self, track: &Track) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let source_str = match track.source {
+            MusicSource::Spotify => "spotify",
+            MusicSource::Soundcloud => "soundcloud",
+        };
+        let track_json = serde_json::to_string(track)
+            .map_err(|e| format!("Failed to serialize track for play history: {}", e))?;
+        let now = chrono::Utc::now().to_rfc3339();
+
+        conn.execute(
+            "
+            INSERT INTO play_history (track_id, source, track_json, played_at)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(track_id) DO UPDATE SET
+                source = excluded.source,
+                track_json = excluded.track_json,
+                played_at = excluded.played_at
+            ",
+            params![track.id, source_str, track_json, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_play_history(&self, limit: usize) -> Result<Vec<Track>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT track_json FROM play_history
+                 ORDER BY played_at DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map(params![limit as i64], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+
+        let mut tracks = Vec::new();
+        for row in rows {
+            let json_str = row.map_err(|e| e.to_string())?;
+            if let Ok(track) = serde_json::from_str::<Track>(&json_str) {
+                tracks.push(track);
+            }
+        }
+        Ok(tracks)
     }
 }

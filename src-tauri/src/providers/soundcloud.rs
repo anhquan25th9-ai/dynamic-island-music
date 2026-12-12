@@ -436,6 +436,56 @@ impl SoundCloudProvider {
         )))
     }
 
+    pub async fn get_related_tracks(
+        &self,
+        track_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Track>, ProviderError> {
+        let mut client_id = self.ensure_client_id(false).await?;
+        let url = format!(
+            "https://api-v2.soundcloud.com/tracks/{}/related",
+            track_id
+        );
+        let limit_str = limit.clamp(1, 20).to_string();
+
+        let mut resp = self
+            .http
+            .get(&url)
+            .query(&[
+                ("client_id", client_id.as_str()),
+                ("limit", limit_str.as_str()),
+            ])
+            .send()
+            .await?;
+
+        if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
+            client_id = self.ensure_client_id(true).await?;
+            resp = self
+                .http
+                .get(&url)
+                .query(&[
+                    ("client_id", client_id.as_str()),
+                    ("limit", limit_str.as_str()),
+                ])
+                .send()
+                .await?;
+        }
+
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let message = resp.text().await.unwrap_or_default();
+            return Err(ProviderError::Api { status, message });
+        }
+
+        let payload: ScSearchResponse = resp.json().await?;
+        Ok(payload
+            .collection
+            .into_iter()
+            .filter(|t| t.streamable.unwrap_or(true))
+            .map(Self::map_sc_track)
+            .collect())
+    }
+
     fn map_sc_track(item: ScTrack) -> Track {
         let cover_url = item
             .artwork_url

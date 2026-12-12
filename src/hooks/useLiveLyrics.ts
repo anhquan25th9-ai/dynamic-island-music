@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ipc,
   isTauriRuntime,
+  type LyricLine,
+  type LyricSearchCandidate,
   type SyncedLyrics,
   type Track,
 } from "../types/ipc";
@@ -11,6 +13,8 @@ const DEMO_LYRICS: Record<string, SyncedLyrics> = {
     track_key: "blinding-lights",
     synced: true,
     plain_lyrics: null,
+    offset_ms: 0,
+    source_name: "LRCLIB",
     lines: [
       { time_ms: 0, text: "Yeah, I've been tryna call" },
       { time_ms: 28000, text: "I've been on my own for long enough" },
@@ -26,6 +30,8 @@ const DEMO_LYRICS: Record<string, SyncedLyrics> = {
     track_key: "nightcall",
     synced: true,
     plain_lyrics: null,
+    offset_ms: 0,
+    source_name: "LRCLIB",
     lines: [
       { time_ms: 0, text: "I'm giving you a night call to tell you how I feel" },
       { time_ms: 30000, text: "We'll go all, all, all night long" },
@@ -37,41 +43,67 @@ const DEMO_LYRICS: Record<string, SyncedLyrics> = {
   },
 };
 
-export function useLiveLyrics(track: Track | null, progressMs: number) {
+export interface LiveLyricsResult {
+  lyrics: SyncedLyrics | null;
+  loading: boolean;
+  activeIndex: number;
+  activeLine: LyricLine | null;
+  nextLine: LyricLine | null;
+  offsetMs: number;
+  adjustOffset: (deltaMs: number) => void;
+  searchManual: (query: string) => Promise<LyricSearchCandidate[]>;
+  applyManualLyrics: (candidate: LyricSearchCandidate) => Promise<void>;
+}
+
+export function useLiveLyrics(
+  track: Track | null,
+  progressMs: number
+): LiveLyricsResult {
   const [lyrics, setLyrics] = useState<SyncedLyrics | null>(null);
   const [loading, setLoading] = useState(false);
+  const [offsetMs, setOffsetMs] = useState(0);
 
   useEffect(() => {
     if (!track) {
       setLyrics(null);
+      setOffsetMs(0);
       return;
     }
 
     if (!isTauriRuntime()) {
-      setLyrics(
-        DEMO_LYRICS[track.id] ?? {
-          track_key: track.id,
-          synced: true,
-          plain_lyrics: null,
-          lines: [
-            { time_ms: 0, text: `♪ ${track.title} — ${track.artist}` },
-            { time_ms: 15000, text: "Synced lyrics powered by LRCLIB" },
-            { time_ms: 45000, text: "Hover pill to explore controls" },
-          ],
-        }
-      );
+      const demo = DEMO_LYRICS[track.id] ?? {
+        track_key: track.id,
+        synced: true,
+        plain_lyrics: null,
+        offset_ms: 0,
+        source_name: "LRCLIB",
+        lines: [
+          { time_ms: 0, text: `♪ ${track.title} — ${track.artist}` },
+          { time_ms: 15000, text: "Synced lyrics powered by LRCLIB" },
+          { time_ms: 45000, text: "Hover pill to explore controls" },
+        ],
+      };
+      setLyrics(demo);
+      setOffsetMs(demo.offset_ms);
       return;
     }
 
     let cancelled = false;
     setLoading(true);
+    setOffsetMs(0);
     void ipc
-      .getLyrics(track.title, track.artist, track.duration_ms)
+      .getLyrics(track.id, track.title, track.artist, track.duration_ms)
       .then((res) => {
-        if (!cancelled) setLyrics(res);
+        if (!cancelled) {
+          setLyrics(res);
+          setOffsetMs(res.offset_ms ?? 0);
+        }
       })
       .catch(() => {
-        if (!cancelled) setLyrics(null);
+        if (!cancelled) {
+          setLyrics(null);
+          setOffsetMs(0);
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -84,21 +116,89 @@ export function useLiveLyrics(track: Track | null, progressMs: number) {
 
   const activeIndex = useMemo(() => {
     if (!lyrics?.synced || lyrics.lines.length === 0) return -1;
-    let idx = 0;
+    const effectiveMs = progressMs + offsetMs;
+    let idx = -1;
     for (let i = 0; i < lyrics.lines.length; i++) {
-      if (progressMs >= lyrics.lines[i].time_ms) {
+      if (effectiveMs >= lyrics.lines[i].time_ms) {
         idx = i;
       } else {
         break;
       }
     }
     return idx;
-  }, [lyrics, progressMs]);
+  }, [lyrics, progressMs, offsetMs]);
 
   const activeLine =
     activeIndex >= 0 && lyrics?.lines[activeIndex]
       ? lyrics.lines[activeIndex]
       : null;
 
-  return { lyrics, loading, activeIndex, activeLine };
+  const nextLine =
+    lyrics?.synced && lyrics.lines[activeIndex + 1]
+      ? lyrics.lines[activeIndex + 1]
+      : null;
+
+  const trackId = track?.id ?? null;
+
+  const adjustOffset = useCallback(
+    (deltaMs: number) => {
+      setOffsetMs((prev) => {
+        const next = prev + deltaMs;
+        setLyrics((curr) => (curr ? { ...curr, offset_ms: next } : curr));
+        if (isTauriRuntime() && trackId) {
+          void ipc.saveLyricOffset(trackId, next).catch(() => {});
+        }
+        return next;
+      });
+    },
+    [trackId]
+  );
+
+  const searchManual = useCallback(
+    async (query: string): Promise<LyricSearchCandidate[]> => {
+      const q = query.trim();
+      if (!q) return [];
+
+      if (!isTauriRuntime()) {
+        return Object.entries(DEMO_LYRICS).map(([key, item]) => ({
+          title: key === "sp-1" ? "Blinding Lights" : "Nightcall",
+          artist: key === "sp-1" ? "The Weeknd" : "Kavinsky",
+          duration_ms: key === "sp-1" ? 200_040 : 258_000,
+          source_name: item.source_name ?? "LRCLIB",
+          lyrics: item,
+        }));
+      }
+
+      return ipc.searchLyricsManual(q);
+    },
+    []
+  );
+
+  const applyManualLyrics = useCallback(
+    async (candidate: LyricSearchCandidate): Promise<void> => {
+      const updated: SyncedLyrics = {
+        ...candidate.lyrics,
+        offset_ms: 0,
+        source_name: candidate.source_name || "Custom",
+      };
+      setLyrics(updated);
+      setOffsetMs(0);
+      if (isTauriRuntime() && trackId) {
+        await ipc.saveCustomLyrics(trackId, updated, 0);
+      }
+    },
+    [trackId]
+  );
+
+  return {
+    lyrics,
+    loading,
+    activeIndex,
+    activeLine,
+    nextLine,
+    offsetMs,
+    adjustOffset,
+    searchManual,
+    applyManualLyrics,
+  };
 }

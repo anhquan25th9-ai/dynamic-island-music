@@ -21,6 +21,10 @@ class WebAudioPlayer {
   private hasSource = false;
   private activeCancel: (() => void) | null = null;
   private callbacks: WebAudioCallbacks = {};
+  private audioCtx: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private freqData: Uint8Array<ArrayBuffer> | null = null;
+  private analyserFailed = false;
 
   constructor() {
     this.audio = document.createElement("audio");
@@ -93,6 +97,80 @@ class WebAudioPlayer {
         return "Audio stream format not supported or unavailable";
       default:
         return `Audio playback error (code ${code})`;
+    }
+  }
+
+  private ensureAnalyser() {
+    if (this.analyser || this.analyserFailed) return;
+    // Only bind AudioContext when HLS (same-origin MSE blob) is active so non-CORS progressive MP3s are never muted
+    if (this.hls === null || typeof window === "undefined") return;
+    const AudioCtx =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) {
+      this.analyserFailed = true;
+      return;
+    }
+    try {
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaElementSource(this.audio);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.72;
+      source.connect(analyser);
+      analyser.connect(ctx.destination);
+      this.audioCtx = ctx;
+      this.analyser = analyser;
+      this.freqData = new Uint8Array(analyser.frequencyBinCount);
+    } catch {
+      this.analyserFailed = true;
+    }
+  }
+
+  private resumeAudioContext() {
+    if (this.audioCtx && this.audioCtx.state === "suspended") {
+      void this.audioCtx.resume().catch(() => {});
+    }
+  }
+
+  getFrequencyBands(count = 4): number[] | null {
+    if (
+      !this.hasSource ||
+      this.audio.paused ||
+      this.hls === null ||
+      !this.analyser ||
+      !this.freqData ||
+      count <= 0
+    ) {
+      return null;
+    }
+
+    try {
+      this.analyser.getByteFrequencyData(this.freqData);
+      // Use the first 24 bins (bass through upper-mid/treble at 44.1/48kHz with fftSize=64 -> 32 bins)
+      const usableBins = Math.min(24, this.freqData.length);
+      let total = 0;
+      for (let i = 0; i < usableBins; i++) {
+        total += this.freqData[i];
+      }
+      if (total === 0) return null;
+
+      const bands: number[] = [];
+      const binsPerBand = Math.max(1, Math.floor(usableBins / count));
+      for (let b = 0; b < count; b++) {
+        const start = b * binsPerBand;
+        const end = b === count - 1 ? usableBins : start + binsPerBand;
+        let peak = 0;
+        for (let i = start; i < end; i++) {
+          if (this.freqData[i] > peak) peak = this.freqData[i];
+        }
+        const normalized = Math.min(1, Math.max(0.16, peak / 235));
+        bands.push(normalized);
+      }
+      return bands;
+    } catch {
+      return null;
     }
   }
 
@@ -179,6 +257,8 @@ class WebAudioPlayer {
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (this.hls !== hls || settled) return;
           this.hasSource = true;
+          this.ensureAnalyser();
+          this.resumeAudioContext();
           void this.audio
             .play()
             .then(finishOk)
@@ -282,6 +362,7 @@ class WebAudioPlayer {
   async togglePlay(): Promise<boolean> {
     if (!this.hasSource) return false;
     if (this.audio.paused) {
+      this.resumeAudioContext();
       await this.audio.play();
       return true;
     } else {

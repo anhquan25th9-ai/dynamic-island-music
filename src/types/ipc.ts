@@ -89,6 +89,16 @@ export interface SyncedLyrics {
   lines: LyricLine[];
   plain_lyrics: string | null;
   synced: boolean;
+  offset_ms: number;
+  source_name: string | null;
+}
+
+export interface LyricSearchCandidate {
+  title: string;
+  artist: string;
+  duration_ms: number;
+  source_name: string;
+  lyrics: SyncedLyrics;
 }
 
 export interface SearchResults {
@@ -169,8 +179,27 @@ export const ipc = {
     invoke<string>("start_sync", { request }),
   getSyncMappings: () => invoke<TrackMapping[]>("get_sync_mappings"),
 
-  getLyrics: (title: string, artist: string, durationMs: number) =>
-    invoke<SyncedLyrics>("get_lyrics", { title, artist, durationMs }),
+  getLyrics: (
+    trackId: string | null,
+    title: string,
+    artist: string,
+    durationMs: number
+  ) => invoke<SyncedLyrics>("get_lyrics", { trackId, title, artist, durationMs }),
+  searchLyricsManual: (query: string) =>
+    invoke<LyricSearchCandidate[]>("search_lyrics_manual", { query }),
+  saveCustomLyrics: (
+    trackId: string,
+    lyrics: SyncedLyrics,
+    offsetMs: number
+  ) => invoke<void>("save_custom_lyrics", { trackId, lyrics, offsetMs }),
+  saveLyricOffset: (trackId: string, offsetMs: number) =>
+    invoke<void>("save_lyric_offset", { trackId, offsetMs }),
+  getRelatedSoundcloudTracks: (trackId: string) =>
+    invoke<Track[]>("get_related_soundcloud_tracks", { trackId }),
+  recordPlayHistory: (track: Track) =>
+    invoke<void>("record_play_history", { track }),
+  getPlayHistory: (limit: number) =>
+    invoke<Track[]>("get_play_history", { limit }),
   searchAll: (query: string) =>
     invoke<SearchResults>("search_all", { query }),
   playTrack: (track: Track) => invoke<PlayerState>("play_track", { track }),

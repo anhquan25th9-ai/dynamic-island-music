@@ -159,6 +159,20 @@ pub struct SyncedLyrics {
     pub lines: Vec<LyricLine>,
     pub plain_lyrics: Option<String>,
     pub synced: bool,
+    #[serde(default)]
+    pub offset_ms: i64,
+    #[serde(default)]
+    pub source_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../src/types/generated/")]
+pub struct LyricSearchCandidate {
+    pub title: String,
+    pub artist: String,
+    pub duration_ms: u64,
+    pub source_name: String,
+    pub lyrics: SyncedLyrics,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

@@ -114,6 +114,7 @@ export function useIslandController() {
   currentTrackRef.current = playerState.track;
   const isLoadingAudioRef = useRef(false);
   const playRequestIdRef = useRef(0);
+  const playedIdsRef = useRef<Set<string>>(new Set());
 
   const setLoadingState = useCallback((loading: boolean) => {
     isLoadingAudioRef.current = loading;
@@ -157,6 +158,12 @@ export function useIslandController() {
         await webAudioPlayer.loadAndPlay(stream);
         if (playRequestIdRef.current !== reqId) return;
 
+        if (playedIdsRef.current.size > 50) {
+          playedIdsRef.current.clear();
+        }
+        playedIdsRef.current.add(track.id);
+        void ipc.recordPlayHistory(track).catch(() => {});
+
         setPlayerState((p) => ({
           ...p,
           is_playing: true,
@@ -181,9 +188,23 @@ export function useIslandController() {
   const stepSoundCloud = useCallback(
     async (forward: boolean) => {
       try {
+        const currentId = currentTrackRef.current?.id ?? null;
         const nextTrackItem = await ipc.stepSoundcloudQueue(forward);
-        if (nextTrackItem) {
+        if (nextTrackItem && (!forward || nextTrackItem.id !== currentId)) {
           await playSoundCloudNative(nextTrackItem);
+          return;
+        }
+
+        // Auto-Play Related Radio when queue is empty or looped back to the same track
+        if (forward && currentId) {
+          const related = await ipc.getRelatedSoundcloudTracks(currentId);
+          const candidate =
+            related.find(
+              (t) => t.id !== currentId && !playedIdsRef.current.has(t.id)
+            ) ?? related.find((t) => t.id !== currentId);
+          if (candidate) {
+            await playSoundCloudNative(candidate);
+          }
         }
       } catch (err) {
         setPlayerState((p) => ({
@@ -246,10 +267,29 @@ export function useIslandController() {
 
     void ipc
       .getPlayerState()
-      .then((state) => {
+      .then(async (state) => {
+        webAudioPlayer.setVolume(state.volume_percent);
+        if (!state.track) {
+          try {
+            const history = await ipc.getPlayHistory(1);
+            if (history.length > 0) {
+              const recent = history[0];
+              setPlayerState({
+                ...state,
+                active_source: recent.source,
+                track: recent,
+                is_playing: false,
+                progress_ms: 0,
+              });
+              lastTrackIdRef.current = recent.id;
+              return;
+            }
+          } catch {
+            // ignore play history fetch errors on startup
+          }
+        }
         setPlayerState(state);
         lastTrackIdRef.current = state.track?.id ?? null;
-        webAudioPlayer.setVolume(state.volume_percent);
       })
       .catch(() => {});
 
@@ -542,6 +582,9 @@ export function useIslandController() {
           activeSourceRef.current = next.active_source;
           webAudioPlayer.pause();
           setPlayerState(next);
+          if (next.track) {
+            void ipc.recordPlayHistory(next.track).catch(() => {});
+          }
         }
       } catch (err) {
         if (playRequestIdRef.current !== reqId) return;

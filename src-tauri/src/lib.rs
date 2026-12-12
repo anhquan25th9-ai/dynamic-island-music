@@ -6,13 +6,17 @@ mod shortcuts;
 mod sync;
 mod window;
 
-use tauri::{AppHandle, Emitter, Manager};
-use tracing::info;
+use tauri::{
+    menu::MenuBuilder,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager,
+};
+use tracing::{info, warn};
 
 use crate::ipc::{
-    AuthStatus, AutoSyncRule, MusicSource, PlayerState, PlaylistSummary, QueueState,
-    SearchResults, SoundCloudAudioStream, SyncRequest, SyncedLyrics, Track, TrackMapping,
-    UnmatchedTrackItem,
+    AuthStatus, AutoSyncRule, LyricSearchCandidate, MusicSource, PlayerState, PlaylistSummary,
+    QueueState, SearchResults, SoundCloudAudioStream, SyncRequest, SyncedLyrics, Track,
+    TrackMapping, UnmatchedTrackItem,
 };
 use crate::lyrics::LyricsClient;
 use crate::player::UnifiedPlayer;
@@ -196,12 +200,71 @@ async fn get_sync_mappings(
 
 #[tauri::command]
 async fn get_lyrics(
+    engine: tauri::State<'_, SyncEngine>,
     lyrics: tauri::State<'_, LyricsClient>,
+    track_id: Option<String>,
     title: String,
     artist: String,
     duration_ms: u64,
 ) -> Result<SyncedLyrics, String> {
-    lyrics.fetch_lyrics(&title, &artist, duration_ms).await
+    lyrics
+        .fetch_lyrics(&engine.db, track_id.as_deref(), &title, &artist, duration_ms)
+        .await
+}
+
+#[tauri::command]
+async fn search_lyrics_manual(
+    lyrics: tauri::State<'_, LyricsClient>,
+    query: String,
+) -> Result<Vec<LyricSearchCandidate>, String> {
+    lyrics.search_lyrics_manual(&query).await
+}
+
+#[tauri::command]
+async fn save_custom_lyrics(
+    engine: tauri::State<'_, SyncEngine>,
+    track_id: String,
+    lyrics: SyncedLyrics,
+    offset_ms: i64,
+) -> Result<(), String> {
+    engine.db.save_custom_lyrics(&track_id, &lyrics, offset_ms)
+}
+
+#[tauri::command]
+async fn save_lyric_offset(
+    engine: tauri::State<'_, SyncEngine>,
+    track_id: String,
+    offset_ms: i64,
+) -> Result<(), String> {
+    engine.db.save_lyric_offset(&track_id, offset_ms)
+}
+
+#[tauri::command]
+async fn get_related_soundcloud_tracks(
+    player: tauri::State<'_, UnifiedPlayer>,
+    track_id: String,
+) -> Result<Vec<Track>, String> {
+    player
+        .soundcloud
+        .get_related_tracks(&track_id, 8)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn record_play_history(
+    engine: tauri::State<'_, SyncEngine>,
+    track: Track,
+) -> Result<(), String> {
+    engine.db.record_play_history(&track)
+}
+
+#[tauri::command]
+async fn get_play_history(
+    engine: tauri::State<'_, SyncEngine>,
+    limit: usize,
+) -> Result<Vec<Track>, String> {
+    engine.db.list_play_history(limit)
 }
 
 #[tauri::command]
@@ -318,6 +381,72 @@ pub fn run() {
                 let _ = window.set_ignore_cursor_events(true);
             }
 
+            // Configure Windows System Tray icon & menu
+            match MenuBuilder::new(app)
+                .text("toggle_island", "Show / Hide Island")
+                .text("recenter", "Recenter Top-Center")
+                .separator()
+                .text("quit", "Quit")
+                .build()
+            {
+                Ok(tray_menu) => {
+                    let mut tray_builder = TrayIconBuilder::new()
+                        .menu(&tray_menu)
+                        .tooltip("Dynamic Island Music")
+                        .on_menu_event(|app, event| match event.id().as_ref() {
+                            "toggle_island" => {
+                                if let Some(window) = app.get_webview_window("main") {
+                                    if window.is_visible().unwrap_or(true) {
+                                        let _ = window.hide();
+                                    } else {
+                                        let _ = window.show();
+                                        let _ = position_top_center(&window);
+                                    }
+                                }
+                            }
+                            "recenter" => {
+                                if let Some(window) = app.get_webview_window("main") {
+                                    let _ = window.show();
+                                    let _ = position_top_center(&window);
+                                }
+                            }
+                            "quit" => {
+                                app.exit(0);
+                            }
+                            _ => {}
+                        })
+                        .on_tray_icon_event(|tray, event| {
+                            if let TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                ..
+                            } = event
+                            {
+                                let app = tray.app_handle();
+                                if let Some(window) = app.get_webview_window("main") {
+                                    if window.is_visible().unwrap_or(true) {
+                                        let _ = window.hide();
+                                    } else {
+                                        let _ = window.show();
+                                        let _ = position_top_center(&window);
+                                    }
+                                }
+                            }
+                        });
+
+                    if let Some(icon) = app.default_window_icon() {
+                        tray_builder = tray_builder.icon(icon.clone());
+                    }
+
+                    if let Err(err) = tray_builder.build(app) {
+                        warn!("Failed to initialize system tray icon: {}", err);
+                    }
+                }
+                Err(err) => {
+                    warn!("Failed to build system tray menu: {}", err);
+                }
+            }
+
             // Start dynamic cursor hit-tester, background player poller, and media shortcuts
             spawn_cursor_hit_tester(handle.clone());
             UnifiedPlayer::spawn_background_poller(handle.clone());
@@ -359,6 +488,12 @@ pub fn run() {
             start_sync,
             get_sync_mappings,
             get_lyrics,
+            search_lyrics_manual,
+            save_custom_lyrics,
+            save_lyric_offset,
+            get_related_soundcloud_tracks,
+            record_play_history,
+            get_play_history,
             search_all,
             play_track,
             toggle_like,

@@ -1,14 +1,47 @@
-import React, { useEffect, useRef } from "react";
-import { motion } from "framer-motion";
-import type { SyncedLyrics } from "../types/ipc";
-import { SCALE, SPRING } from "../utils/motionTokens";
+import React, { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import type { LyricSearchCandidate, SyncedLyrics } from "../types/ipc";
+import { BLUR, SCALE, SPRING, TRANSITION } from "../utils/motionTokens";
+import { SearchIcon } from "./Icons";
 
 interface LyricsPanelProps {
   lyrics: SyncedLyrics | null;
   loading: boolean;
   activeIndex: number;
   accentRgb: string;
+  offsetMs: number;
+  trackTitle?: string;
+  trackArtist?: string;
   onSeek: (ms: number) => void;
+  onAdjustOffset: (deltaMs: number) => void;
+  onSearchManual: (query: string) => Promise<LyricSearchCandidate[]>;
+  onApplyManualLyrics: (candidate: LyricSearchCandidate) => Promise<void>;
+}
+
+function formatOffsetLabel(offsetMs: number): string {
+  const sec = offsetMs / 1000;
+  const formatted = sec.toFixed(1);
+  return sec > 0 ? `+${formatted}s` : `${formatted}s`;
+}
+
+function formatDuration(ms: number): string {
+  if (!ms || ms <= 0) return "--:--";
+  const totalSec = Math.floor(ms / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+function formatSourceBadge(lyrics: SyncedLyrics | null): string {
+  if (!lyrics) return "Lyrics";
+  const raw = (lyrics.source_name ?? "").trim();
+  if (!raw) return lyrics.synced ? "LRCLIB" : "Plain";
+  const lower = raw.toLowerCase();
+  if (lower.includes("custom")) return "Custom";
+  if (lower.includes("netease")) return "NetEase";
+  if (lower.includes("auto")) return "Auto-Timed";
+  if (lower.includes("lrclib")) return "LRCLIB";
+  return raw;
 }
 
 export const LyricsPanel: React.FC<LyricsPanelProps> = ({
@@ -16,63 +49,331 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
   loading,
   activeIndex,
   accentRgb,
+  offsetMs,
+  trackTitle,
+  trackArtist,
   onSeek,
+  onAdjustOffset,
+  onSearchManual,
+  onApplyManualLyrics,
 }) => {
   const activeRef = useRef<HTMLButtonElement | null>(null);
+  const [showManualSearch, setShowManualSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [applyingIdx, setApplyingIdx] = useState<number | null>(null);
+  const [candidates, setCandidates] = useState<LyricSearchCandidate[]>([]);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [hasSearched, setHasSearched] = useState(false);
 
   useEffect(() => {
-    activeRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [activeIndex]);
+    if (!showManualSearch) {
+      activeRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [activeIndex, showManualSearch]);
+
+  // Reset manual search state when track changes
+  useEffect(() => {
+    setShowManualSearch(false);
+    setCandidates([]);
+    setSearchError(null);
+    setHasSearched(false);
+    setSearchQuery([trackTitle, trackArtist].filter(Boolean).join(" ").trim());
+  }, [trackTitle, trackArtist]);
+
+  const handleToggleSearch = () => {
+    setShowManualSearch((prev) => {
+      const next = !prev;
+      if (next && !searchQuery.trim()) {
+        setSearchQuery(
+          [trackTitle, trackArtist].filter(Boolean).join(" ").trim()
+        );
+      }
+      return next;
+    });
+  };
+
+  const handleManualSearchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = searchQuery.trim();
+    if (!q || searching) return;
+    setSearching(true);
+    setSearchError(null);
+    setHasSearched(true);
+    try {
+      const results = await onSearchManual(q);
+      setCandidates(results);
+    } catch (err) {
+      setSearchError(
+        err instanceof Error ? err.message : "Failed to search lyrics"
+      );
+      setCandidates([]);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handlePickCandidate = async (
+    candidate: LyricSearchCandidate,
+    idx: number
+  ) => {
+    if (applyingIdx !== null) return;
+    setApplyingIdx(idx);
+    try {
+      await onApplyManualLyrics(candidate);
+      setShowManualSearch(false);
+    } finally {
+      setApplyingIdx(null);
+    }
+  };
+
+  const sourceBadge = formatSourceBadge(lyrics);
 
   return (
-    <div className="mt-2.5 pt-2.5 border-t border-white/10 h-[190px] overflow-y-auto pr-1 space-y-1.5">
-      <div className="flex items-center justify-between text-[10px] text-zinc-400 pb-1">
-        <span className="uppercase tracking-wider font-semibold">
-          Full Synced Lyrics
-        </span>
-        <span>LRCLIB</span>
+    <div className="mt-2.5 pt-2 border-t border-white/10 h-[196px] flex flex-col">
+      {/* Top Bar: Source Badge + Offset Controls + Manual Search Toggle */}
+      <div className="flex items-center justify-between gap-1.5 pb-2 shrink-0 text-[10px]">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            className="px-1.5 py-0.5 rounded-md font-semibold tracking-wide border text-[9.5px] shrink-0"
+            style={{
+              backgroundColor: `rgba(${accentRgb}, 0.14)`,
+              borderColor: `rgba(${accentRgb}, 0.32)`,
+              color: `rgba(${accentRgb}, 0.98)`,
+            }}
+          >
+            {sourceBadge}
+          </span>
+        </div>
+
+        {/* Offset Controls (-0.5s, {offsetSec}s, +0.5s) */}
+        <div className="flex items-center gap-1">
+          <div className="flex items-center rounded-full bg-white/[0.06] border border-white/10 p-0.5 font-mono tabular-nums">
+            <motion.button
+              type="button"
+              whileTap={{ scale: SCALE.press }}
+              transition={SPRING.press}
+              onClick={() => onAdjustOffset(-500)}
+              title="Delay lyrics by 0.5s"
+              aria-label="Decrease lyric offset by 0.5 seconds"
+              className="px-1.5 py-0.5 rounded-full text-[9.5px] text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+            >
+              -0.5s
+            </motion.button>
+            <span
+              className="px-1.5 text-[9.5px] text-zinc-200 min-w-[36px] text-center select-none"
+              title="Current lyric sync offset"
+            >
+              {formatOffsetLabel(offsetMs)}
+            </span>
+            <motion.button
+              type="button"
+              whileTap={{ scale: SCALE.press }}
+              transition={SPRING.press}
+              onClick={() => onAdjustOffset(500)}
+              title="Advance lyrics by 0.5s"
+              aria-label="Increase lyric offset by 0.5 seconds"
+              className="px-1.5 py-0.5 rounded-full text-[9.5px] text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+            >
+              +0.5s
+            </motion.button>
+          </div>
+
+          <motion.button
+            type="button"
+            whileTap={{ scale: SCALE.press }}
+            transition={SPRING.press}
+            onClick={handleToggleSearch}
+            aria-label="Manual lyric search"
+            title="Search & pick custom lyrics"
+            className={`flex items-center gap-1 px-2 py-1 rounded-full border text-[9.5px] font-medium transition-colors duration-150 ${
+              showManualSearch
+                ? "bg-white text-black border-white"
+                : "bg-white/[0.06] text-zinc-300 border-white/10 hover:text-white hover:bg-white/12"
+            }`}
+          >
+            <SearchIcon className="w-2.5 h-2.5" />
+            <span>Fix</span>
+          </motion.button>
+        </div>
       </div>
 
-      {loading ? (
-        <p className="text-xs text-zinc-500 text-center py-8">
-          Fetching synced lyrics...
-        </p>
-      ) : lyrics?.synced && lyrics.lines.length > 0 ? (
-        <div className="space-y-1.5 pb-6">
-          {lyrics.lines.map((line, i) => {
-            const isActive = i === activeIndex;
-            return (
-              <motion.button
-                key={`${line.time_ms}-${i}`}
-                ref={isActive ? activeRef : null}
-                whileTap={{ scale: SCALE.choice }}
-                transition={SPRING.press}
-                onClick={() => onSeek(line.time_ms)}
-                className={`block w-full text-left rounded-lg px-2.5 py-1 transition-colors duration-150 ${
-                  isActive
-                    ? "text-white font-semibold text-xs bg-white/[0.09]"
-                    : "text-zinc-500 hover:text-zinc-300 text-[11px]"
-                }`}
-                style={
-                  isActive
-                    ? { borderLeft: `2px solid rgb(${accentRgb})` }
-                    : undefined
-                }
+      {/* Body: Manual Search Picker OR Apple Music Synced Lyrics */}
+      <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+        <AnimatePresence mode="wait" initial={false}>
+          {showManualSearch ? (
+            <motion.div
+              key="manual-search"
+              initial={{ opacity: 0, filter: BLUR.icon, y: 3 }}
+              animate={{ opacity: 1, filter: BLUR.none, y: 0 }}
+              exit={{
+                opacity: 0,
+                filter: BLUR.icon,
+                y: -3,
+                transition: TRANSITION.panelOut,
+              }}
+              transition={TRANSITION.fade}
+              className="space-y-2 pb-2"
+            >
+              <form
+                onSubmit={(e) => void handleManualSearchSubmit(e)}
+                className="flex items-center gap-1.5"
               >
-                {line.text}
-              </motion.button>
-            );
-          })}
-        </div>
-      ) : lyrics?.plain_lyrics ? (
-        <p className="text-[11px] text-zinc-300 whitespace-pre-line leading-relaxed">
-          {lyrics.plain_lyrics}
-        </p>
-      ) : (
-        <p className="text-xs text-zinc-500 text-center py-8">
-          No synced lyrics available for this track.
-        </p>
-      )}
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Song title & artist..."
+                  autoFocus
+                  className="flex-1 min-w-0 bg-white/[0.07] border border-white/12 rounded-lg px-2.5 py-1 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+                />
+                <motion.button
+                  type="submit"
+                  whileTap={{ scale: SCALE.press }}
+                  transition={SPRING.press}
+                  disabled={searching || !searchQuery.trim()}
+                  className="px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-white text-black hover:bg-zinc-200 disabled:opacity-50 transition-colors shrink-0"
+                >
+                  {searching ? "..." : "Search"}
+                </motion.button>
+              </form>
+
+              {searchError && (
+                <p className="text-[10.5px] text-rose-400 px-1">
+                  {searchError}
+                </p>
+              )}
+
+              {searching ? (
+                <p className="text-[11px] text-zinc-500 text-center py-6">
+                  Searching LRCLIB & NetEase...
+                </p>
+              ) : candidates.length > 0 ? (
+                <div className="space-y-1">
+                  {candidates.map((cand, idx) => (
+                    <motion.button
+                      key={`${cand.source_name}-${cand.title}-${cand.artist}-${idx}`}
+                      type="button"
+                      whileTap={{ scale: SCALE.choice }}
+                      transition={SPRING.press}
+                      disabled={applyingIdx !== null}
+                      onClick={() => void handlePickCandidate(cand, idx)}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.11] border border-white/[0.06] transition-colors flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[11px] font-medium text-white">
+                          {cand.title}
+                        </p>
+                        <p className="truncate text-[10px] text-zinc-400">
+                          {cand.artist} • {formatDuration(cand.duration_ms)}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="px-1.5 py-0.5 rounded bg-white/10 text-[9px] text-zinc-300 font-medium">
+                          {cand.source_name}
+                        </span>
+                        {cand.lyrics.synced && (
+                          <span
+                            className="px-1 py-0.5 rounded text-[9px] font-semibold"
+                            style={{
+                              backgroundColor: `rgba(${accentRgb}, 0.2)`,
+                              color: `rgb(${accentRgb})`,
+                            }}
+                          >
+                            Sync
+                          </span>
+                        )}
+                      </div>
+                    </motion.button>
+                  ))}
+                </div>
+              ) : hasSearched ? (
+                <p className="text-[11px] text-zinc-500 text-center py-6">
+                  No matching lyrics found. Try simpler keywords.
+                </p>
+              ) : (
+                <p className="text-[10.5px] text-zinc-500 text-center py-6">
+                  Search for the original song to replace & permanently save lyrics.
+                </p>
+              )}
+            </motion.div>
+          ) : (
+            <motion.div
+              key="lyrics-view"
+              initial={{ opacity: 0, filter: BLUR.icon }}
+              animate={{ opacity: 1, filter: BLUR.none }}
+              exit={{
+                opacity: 0,
+                filter: BLUR.icon,
+                transition: TRANSITION.panelOut,
+              }}
+              transition={TRANSITION.fade}
+            >
+              {loading ? (
+                <p className="text-xs text-zinc-500 text-center py-8">
+                  Fetching synced lyrics...
+                </p>
+              ) : lyrics?.synced && lyrics.lines.length > 0 ? (
+                <div className="space-y-1.5 pb-8">
+                  {lyrics.lines.map((line, i) => {
+                    const isActive = i === activeIndex;
+                    const dist =
+                      activeIndex >= 0 ? Math.abs(i - activeIndex) : 0;
+                    const isFar = activeIndex >= 0 && dist > 1;
+
+                    return (
+                      <motion.button
+                        key={`${line.time_ms}-${i}`}
+                        type="button"
+                        ref={isActive ? activeRef : null}
+                        whileTap={{ scale: SCALE.choice }}
+                        transition={SPRING.press}
+                        onClick={() =>
+                          onSeek(Math.max(0, line.time_ms - offsetMs))
+                        }
+                        className={`block w-full text-left rounded-lg px-2.5 py-1 transition-all duration-200 ${
+                          isActive
+                            ? "text-white font-semibold text-[12.5px] bg-white/[0.10]"
+                            : isFar
+                              ? "text-zinc-400 text-[11px] opacity-40 blur-[0.6px] hover:opacity-90 hover:blur-none hover:text-zinc-200"
+                              : "text-zinc-300/85 hover:text-white text-[11.5px]"
+                        }`}
+                        style={
+                          isActive
+                            ? {
+                                borderLeft: `2px solid rgb(${accentRgb})`,
+                                textShadow: `0 0 12px rgba(${accentRgb}, 0.55)`,
+                              }
+                            : undefined
+                        }
+                      >
+                        {line.text}
+                      </motion.button>
+                    );
+                  })}
+                </div>
+              ) : lyrics?.plain_lyrics ? (
+                <p className="text-[11px] text-zinc-300 whitespace-pre-line leading-relaxed pb-4">
+                  {lyrics.plain_lyrics}
+                </p>
+              ) : (
+                <div className="text-center py-7 space-y-2">
+                  <p className="text-xs text-zinc-500">
+                    No synced lyrics available for this track.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleToggleSearch}
+                    className="text-[10.5px] font-medium underline underline-offset-2 text-zinc-300 hover:text-white transition-colors"
+                  >
+                    Search lyrics manually
+                  </button>
+                </div>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
     </div>
   );
 };

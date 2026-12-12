@@ -14,6 +14,7 @@ import {
   MusicNoteIcon,
   NextIcon,
   PauseIcon,
+  PinIcon,
   PlayIcon,
   PrevIcon,
   QueueIcon,
@@ -101,6 +102,15 @@ export const DynamicIsland: React.FC = () => {
       }
     }
   );
+  const [pinnedLyrics, setPinnedLyrics] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("island_pinned_lyrics") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [wheelBadge, setWheelBadge] = useState<string | null>(null);
+  const wheelTimerRef = useRef<number | null>(null);
   const pillRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -113,9 +123,42 @@ export const DynamicIsland: React.FC = () => {
     (track?.id ? customAvatars[track.id] : undefined) ?? track?.cover_url ?? null;
 
   // Always fetch & track live synced lyrics so they appear inline in the compact pill
-  const { lyrics, loading: lyricsLoading, activeIndex, activeLine } =
-    useLiveLyrics(track, playerState.progress_ms);
+  const {
+    lyrics,
+    loading: lyricsLoading,
+    activeIndex,
+    activeLine,
+    nextLine,
+    offsetMs,
+    adjustOffset,
+    searchManual,
+    applyManualLyrics,
+  } = useLiveLyrics(track, playerState.progress_ms);
   const showInlineLyric = Boolean(activeLine && playerState.is_playing);
+  const showInlineMeta = Boolean(!showInlineLyric && playerState.is_playing && track);
+  const showPinnedBar = Boolean(
+    pinnedLyrics && playerState.is_playing && activeLine && drawer === "none"
+  );
+
+  const togglePinnedLyrics = () => {
+    setPinnedLyrics((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("island_pinned_lyrics", String(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (wheelTimerRef.current !== null) {
+        window.clearTimeout(wheelTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
@@ -212,13 +255,52 @@ export const DynamicIsland: React.FC = () => {
     return () => observer.disconnect();
   }, [reportBounds, isExpanded, drawer]);
 
-  const targetWidth = isExpanded ? 440 : showInlineLyric ? 512 : 272;
+  const targetWidth = isExpanded
+    ? 440
+    : showInlineLyric
+      ? 512
+      : showInlineMeta
+        ? 396
+        : 272;
   const targetHeight = !isExpanded ? 38 : drawer === "none" ? 196 : 408;
   const targetRadius = isExpanded ? 28 : 999;
 
   const duration = track?.duration_ms ?? 0;
+  const remainingMs = Math.max(0, duration - playerState.progress_ms);
   const progressPct =
     duration > 0 ? Math.min(100, (playerState.progress_ms / duration) * 100) : 0;
+
+  const flashWheelBadge = (label: string) => {
+    setWheelBadge(label);
+    if (wheelTimerRef.current !== null) {
+      window.clearTimeout(wheelTimerRef.current);
+    }
+    wheelTimerRef.current = window.setTimeout(() => {
+      setWheelBadge(null);
+      wheelTimerRef.current = null;
+    }, 1000);
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (drawer !== "none" || e.deltaY === 0) return;
+    const step = e.deltaY < 0 ? 1 : -1;
+    if (e.shiftKey) {
+      if (!duration) return;
+      const nextMs = Math.max(
+        0,
+        Math.min(duration, playerState.progress_ms + step * 5000)
+      );
+      void seek(nextMs);
+      flashWheelBadge(step > 0 ? "+5s" : "-5s");
+    } else {
+      const nextVol = Math.max(
+        0,
+        Math.min(100, Math.round(playerState.volume_percent + step * 5))
+      );
+      void setVolume(nextVol);
+      flashWheelBadge(`${nextVol}%`);
+    }
+  };
 
   const handleSeekClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!duration) return;
@@ -241,9 +323,10 @@ export const DynamicIsland: React.FC = () => {
   const needsMarquee = titleText.length > 18;
 
   return (
-    <div className="w-full h-full flex items-start justify-center pt-3 pointer-events-none">
+    <div className="w-full h-full flex flex-col items-center justify-start pt-3 pointer-events-none">
       <motion.div
         ref={pillRef}
+        onWheel={handleWheel}
         onMouseEnter={() => {
           setForceCollapsed(false);
           setIsHovered(true);
@@ -273,6 +356,27 @@ export const DynamicIsland: React.FC = () => {
             background: `radial-gradient(ellipse at 18% 0%, rgba(${accentRgb}, 0.7), transparent 62%), linear-gradient(180deg, rgba(255,255,255,0.08) 0%, transparent 28%)`,
           }}
         />
+
+        {/* Floating Volume / Seek Wheel Badge */}
+        <AnimatePresence>
+          {wheelBadge && (
+            <motion.div
+              key="wheel-badge"
+              initial={{ opacity: 0, scale: 0.85, filter: BLUR.icon }}
+              animate={{ opacity: 1, scale: 1, filter: BLUR.none }}
+              exit={{
+                opacity: 0,
+                scale: 0.85,
+                filter: BLUR.icon,
+                transition: TRANSITION.swap,
+              }}
+              transition={TRANSITION.swap}
+              className="pointer-events-none absolute top-1.5 right-3 z-30 px-2 py-0.5 rounded-full bg-black/85 border border-white/15 text-[10px] font-mono font-semibold tabular-nums text-white shadow-lg"
+            >
+              {wheelBadge}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         <AnimatePresence mode="wait" initial={false}>
           {!isExpanded ? (
@@ -321,13 +425,13 @@ export const DynamicIsland: React.FC = () => {
                 </div>
               </div>
 
-              {/* Center: Live Inline Synced Lyric Ribbon (no need to open drawer!) */}
-              {showInlineLyric && activeLine && (
+              {/* Center: Live Inline Synced Lyric Ribbon OR Artist • -mm:ss */}
+              {showInlineLyric && activeLine ? (
                 <>
                   <span className="w-px h-3.5 bg-white/15 shrink-0" />
                   <div className="flex-1 min-w-0 overflow-hidden px-1">
                     <AnimatePresence mode="wait" initial={false}>
-                      <motion.p
+                      <motion.div
                         key={`${activeLine.time_ms}-${activeLine.text}`}
                         initial={{ opacity: 0, y: 5, filter: BLUR.icon }}
                         animate={{ opacity: 1, y: 0, filter: BLUR.none }}
@@ -338,16 +442,61 @@ export const DynamicIsland: React.FC = () => {
                           transition: TRANSITION.swap,
                         }}
                         transition={TRANSITION.swap}
-                        className="truncate text-[11px] font-medium tracking-[-0.005em]"
-                        style={{ color: `rgba(${accentRgb}, 0.96)` }}
+                        className="w-full overflow-hidden"
                         title={activeLine.text}
                       >
-                        {activeLine.text}
-                      </motion.p>
+                        {activeLine.text.length > 34 ? (
+                          <div className="flex whitespace-nowrap animate-marquee text-[11px] font-medium tracking-[-0.005em]">
+                            <span
+                              className="pr-8"
+                              style={{
+                                color: `rgba(${accentRgb}, 0.98)`,
+                                textShadow: `0 0 10px rgba(${accentRgb}, 0.55)`,
+                              }}
+                            >
+                              {activeLine.text}
+                            </span>
+                            <span
+                              className="pr-8"
+                              style={{
+                                color: `rgba(${accentRgb}, 0.98)`,
+                                textShadow: `0 0 10px rgba(${accentRgb}, 0.55)`,
+                              }}
+                            >
+                              {activeLine.text}
+                            </span>
+                          </div>
+                        ) : (
+                          <p
+                            className="truncate text-[11px] font-medium tracking-[-0.005em]"
+                            style={{
+                              color: `rgba(${accentRgb}, 0.98)`,
+                              textShadow: `0 0 10px rgba(${accentRgb}, 0.55)`,
+                            }}
+                          >
+                            {activeLine.text}
+                          </p>
+                        )}
+                      </motion.div>
                     </AnimatePresence>
                   </div>
                 </>
-              )}
+              ) : showInlineMeta && track ? (
+                <>
+                  <span className="w-px h-3.5 bg-white/15 shrink-0" />
+                  <div className="flex-1 min-w-0 flex items-center gap-1.5 px-1 text-[10.5px] text-zinc-400">
+                    <span className="truncate">{track.artist}</span>
+                    {duration > 0 && (
+                      <>
+                        <span className="text-zinc-600 shrink-0">•</span>
+                        <span className="font-mono tabular-nums text-zinc-300 shrink-0">
+                          -{formatTime(remainingMs)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </>
+              ) : null}
 
               {/* Right: Live clock + Reactive mini visualizer */}
               <div className="flex items-center gap-2 shrink-0">
@@ -568,6 +717,42 @@ export const DynamicIsland: React.FC = () => {
                   <motion.button
                     whileTap={{ scale: SCALE.press }}
                     transition={SPRING.press}
+                    onClick={togglePinnedLyrics}
+                    aria-label={
+                      pinnedLyrics
+                        ? "Unpin Floating Mini-Lyrics"
+                        : "Pin Floating Mini-Lyrics"
+                    }
+                    title={
+                      pinnedLyrics
+                        ? "Unpin Floating Mini-Lyrics"
+                        : "Pin Floating Mini-Lyrics"
+                    }
+                    className={`p-1.5 rounded-full transition-colors duration-150 ${
+                      pinnedLyrics
+                        ? "bg-white/15"
+                        : "text-zinc-400 hover:text-white hover:bg-white/10"
+                    }`}
+                    style={
+                      pinnedLyrics
+                        ? { color: `rgb(${accentRgb})` }
+                        : undefined
+                    }
+                  >
+                    <motion.span
+                      key={pinnedLyrics ? "pinned" : "unpinned"}
+                      initial={{ scale: 0.75 }}
+                      animate={{ scale: 1 }}
+                      transition={SPRING.checkPop}
+                      className="block"
+                    >
+                      <PinIcon className="w-3.5 h-3.5" filled={pinnedLyrics} />
+                    </motion.span>
+                  </motion.button>
+
+                  <motion.button
+                    whileTap={{ scale: SCALE.press }}
+                    transition={SPRING.press}
                     onClick={() => setShowVolume((v) => !v)}
                     aria-label="Volume"
                     title="Volume"
@@ -779,7 +964,13 @@ export const DynamicIsland: React.FC = () => {
                       loading={lyricsLoading}
                       activeIndex={activeIndex}
                       accentRgb={accentRgb}
+                      offsetMs={offsetMs}
+                      trackTitle={track?.title}
+                      trackArtist={track?.artist}
                       onSeek={(ms) => void seek(ms)}
+                      onAdjustOffset={adjustOffset}
+                      onSearchManual={searchManual}
+                      onApplyManualLyrics={applyManualLyrics}
                     />
                   </motion.div>
                 )}
@@ -873,6 +1064,59 @@ export const DynamicIsland: React.FC = () => {
           )}
         </AnimatePresence>
       </motion.div>
+
+      {/* Pinned Click-Through Floating Mini-Lyrics Bar (outside pillRef so always click-through) */}
+      <AnimatePresence>
+        {showPinnedBar && activeLine && (
+          <motion.div
+            key="pinned-mini-lyrics"
+            initial={{ opacity: 0, y: -6, scale: 0.96, filter: BLUR.panel }}
+            animate={{ opacity: 1, y: 0, scale: 1, filter: BLUR.none }}
+            exit={{
+              opacity: 0,
+              y: -6,
+              scale: 0.96,
+              filter: BLUR.panel,
+              transition: TRANSITION.panelOut,
+            }}
+            transition={TRANSITION.panelIn}
+            style={{
+              boxShadow: `0 12px 30px -8px rgba(0,0,0,0.85), 0 0 22px -6px rgba(${accentRgb}, 0.32), inset 0 1px 0 rgba(255,255,255,0.12), inset 0 0 0 1px rgba(255,255,255,0.08)`,
+            }}
+            className="pointer-events-none mt-2 w-[420px] max-w-[92vw] px-4 py-2 rounded-2xl bg-[#09090c]/88 backdrop-blur-2xl text-center overflow-hidden"
+          >
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={`pin-${activeLine.time_ms}-${activeLine.text}`}
+                initial={{ opacity: 0, y: 6, filter: BLUR.icon }}
+                animate={{ opacity: 1, y: 0, filter: BLUR.none }}
+                exit={{
+                  opacity: 0,
+                  y: -6,
+                  filter: BLUR.icon,
+                  transition: TRANSITION.swap,
+                }}
+                transition={TRANSITION.swap}
+                className="space-y-0.5"
+              >
+                <p
+                  className="truncate text-[12px] font-bold tracking-[-0.01em] text-white leading-snug"
+                  style={{
+                    textShadow: `0 0 14px rgba(${accentRgb}, 0.65)`,
+                  }}
+                >
+                  {activeLine.text}
+                </p>
+                {nextLine && (
+                  <p className="truncate text-[10.5px] font-medium text-zinc-400/75 leading-tight">
+                    {nextLine.text}
+                  </p>
+                )}
+              </motion.div>
+            </AnimatePresence>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };
