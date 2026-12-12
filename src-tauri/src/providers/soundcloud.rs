@@ -755,23 +755,37 @@ impl SoundCloudProvider {
 
     async fn resolve_url_json(&self, url: &str) -> Result<serde_json::Value, ProviderError> {
         let mut client_id = self.ensure_client_id(false).await?;
+        let oauth = self.oauth_token.lock().await.clone();
         let endpoint = "https://api-v2.soundcloud.com/resolve";
 
-        let mut resp = self
+        let mut req = self
             .http
             .get(endpoint)
-            .query(&[("url", url), ("client_id", client_id.as_str())])
-            .send()
-            .await?;
+            .query(&[("url", url), ("client_id", client_id.as_str())]);
+        if let Some(ref tok) = oauth {
+            req = req.header("Authorization", format!("OAuth {}", tok));
+        }
+        let mut resp = req.send().await?;
 
         if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
             client_id = self.ensure_client_id(true).await?;
-            resp = self
+            let mut retry = self
                 .http
                 .get(endpoint)
-                .query(&[("url", url), ("client_id", client_id.as_str())])
-                .send()
-                .await?;
+                .query(&[("url", url), ("client_id", client_id.as_str())]);
+            if let Some(ref tok) = oauth {
+                retry = retry.header("Authorization", format!("OAuth {}", tok));
+            }
+            resp = retry.send().await?;
+            // Fallback without OAuth if token expired on a public URL
+            if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
+                resp = self
+                    .http
+                    .get(endpoint)
+                    .query(&[("url", url), ("client_id", client_id.as_str())])
+                    .send()
+                    .await?;
+            }
         }
 
         if !resp.status().is_success() {
@@ -783,6 +797,114 @@ impl SoundCloudProvider {
         resp.json::<serde_json::Value>()
             .await
             .map_err(ProviderError::from)
+    }
+
+    async fn hydrate_track_values(&self, items: &[serde_json::Value]) -> Vec<Track> {
+        let client_id = self.ensure_client_id(false).await.unwrap_or_default();
+        let mut resolved = Vec::new();
+        let mut stub_ids = Vec::new();
+
+        for item in items {
+            if item.get("title").and_then(|v| v.as_str()).is_some() {
+                if let Ok(sc_track) = serde_json::from_value::<ScTrack>(item.clone()) {
+                    resolved.push(Self::map_sc_track(sc_track));
+                    continue;
+                }
+            }
+            if let Some(id) = item.get("id").and_then(|v| v.as_u64()) {
+                stub_ids.push(id.to_string());
+            }
+        }
+
+        if !client_id.is_empty() {
+            for chunk in stub_ids.chunks(20) {
+                let ids = chunk.join(",");
+                if let Ok(batch_resp) = self
+                    .http
+                    .get("https://api-v2.soundcloud.com/tracks")
+                    .query(&[("ids", ids.as_str()), ("client_id", client_id.as_str())])
+                    .send()
+                    .await
+                {
+                    if let Ok(raw_items) = batch_resp.json::<Vec<serde_json::Value>>().await {
+                        for val in raw_items {
+                            if let Ok(sc_track) = serde_json::from_value::<ScTrack>(val) {
+                                resolved.push(Self::map_sc_track(sc_track));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        resolved
+    }
+
+    /// Fetches the authenticated user's personalized SoundCloud "Daily Drops" system playlist.
+    pub async fn fetch_daily_drops(&self) -> Result<(String, Vec<Track>), ProviderError> {
+        let client_id = self.ensure_client_id(false).await?;
+        let oauth = self.oauth_token.lock().await.clone().ok_or_else(|| {
+            ProviderError::Auth(
+                "Cần dán SoundCloud oauth_token trong ⚙️ Settings để tải Daily Drops".to_string(),
+            )
+        })?;
+
+        let resp = self
+            .http
+            .get("https://api-v2.soundcloud.com/mixed-selections")
+            .query(&[("client_id", client_id.as_str()), ("limit", "10")])
+            .header("Authorization", format!("OAuth {}", oauth))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let message = resp.text().await.unwrap_or_default();
+            return Err(ProviderError::Api { status, message });
+        }
+
+        let root: serde_json::Value = resp.json().await?;
+        let selections = root
+            .get("collection")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        for sel in &selections {
+            if let Some(items) = sel
+                .get("items")
+                .and_then(|i| i.get("collection"))
+                .and_then(|c| c.as_array())
+            {
+                for item in items {
+                    let urn = item.get("urn").and_then(|v| v.as_str()).unwrap_or("");
+                    let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                    let is_daily = urn.contains("new-for-you")
+                        || title.to_lowercase().contains("daily drops");
+                    if is_daily {
+                        let raw_tracks = item
+                            .get("tracks")
+                            .and_then(|v| v.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+                        let tracks = self.hydrate_track_values(&raw_tracks).await;
+                        if !tracks.is_empty() {
+                            let name = if title.trim().is_empty() {
+                                "Daily Drops".to_string()
+                            } else {
+                                title.trim().to_string()
+                            };
+                            return Ok((name, tracks));
+                        }
+                    }
+                }
+            }
+        }
+
+        Err(ProviderError::Api {
+            status: 404,
+            message: "Không tìm thấy Daily Drops (kiểm tra lại oauth_token SoundCloud trong ⚙️)"
+                .to_string(),
+        })
     }
 
     pub async fn resolve_track_url(&self, url: &str) -> Result<Track, ProviderError> {
@@ -849,6 +971,27 @@ impl SoundCloudProvider {
                         return Err(ProviderError::Api {
                             status: 404,
                             message: "SoundCloud playlist has no playable tracks".to_string(),
+                        });
+                    }
+                    Ok((title, tracks))
+                }
+                "system-playlist" => {
+                    let title = val
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "Daily Drops".to_string());
+                    let raw_tracks = val
+                        .get("tracks")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let tracks = self.hydrate_track_values(&raw_tracks).await;
+                    if tracks.is_empty() {
+                        return Err(ProviderError::Api {
+                            status: 404,
+                            message: "SoundCloud system playlist has no playable tracks".to_string(),
                         });
                     }
                     Ok((title, tracks))

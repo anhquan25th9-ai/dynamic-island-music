@@ -375,6 +375,22 @@ async fn import_playlist_from_url(
 }
 
 #[tauri::command]
+async fn import_soundcloud_daily_drops(
+    player: tauri::State<'_, UnifiedPlayer>,
+    engine: tauri::State<'_, SyncEngine>,
+) -> Result<ImportedPlaylistResult, String> {
+    let (name, tracks) = player
+        .soundcloud
+        .fetch_daily_drops()
+        .await
+        .map_err(|e| e.to_string())?;
+    let playlist = engine
+        .db
+        .save_local_playlist(&name, Some("https://soundcloud.com/discover"), &tracks)?;
+    Ok(ImportedPlaylistResult { playlist, tracks })
+}
+
+#[tauri::command]
 async fn list_local_playlists(
     engine: tauri::State<'_, SyncEngine>,
 ) -> Result<Vec<LocalPlaylist>, String> {
@@ -670,6 +686,7 @@ pub fn run() {
             get_play_history,
             resolve_soundcloud_url,
             import_playlist_from_url,
+            import_soundcloud_daily_drops,
             list_local_playlists,
             get_local_playlist_tracks,
             delete_local_playlist,

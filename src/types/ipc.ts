@@ -236,6 +236,8 @@ export const ipc = {
     invoke<Track>("resolve_soundcloud_url", { url }),
   importPlaylistFromUrl: (url: string) =>
     invoke<ImportedPlaylistResult>("import_playlist_from_url", { url }),
+  importSoundcloudDailyDrops: () =>
+    invoke<ImportedPlaylistResult>("import_soundcloud_daily_drops"),
   listLocalPlaylists: () => invoke<LocalPlaylist[]>("list_local_playlists"),
   getLocalPlaylistTracks: (playlistId: string) =>
     invoke<Track[]>("get_local_playlist_tracks", { playlistId }),

@@ -349,6 +349,27 @@ export const SyncDrawer: React.FC<SyncDrawerProps> = ({
     }
   };
 
+  const handleImportDailyDrops = async () => {
+    if (importing) return;
+    setImporting(true);
+    setImportError(null);
+    try {
+      const res = await ipc.importSoundcloudDailyDrops();
+      setLocalPlaylists((prev) => [
+        res.playlist,
+        ...prev.filter((p) => p.id !== res.playlist.id),
+      ]);
+      if (res.tracks.length > 0 && onPlayTrack) {
+        await ipc.setSoundcloudQueue(res.tracks);
+        onPlayTrack(res.tracks[0]);
+      }
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const handlePlayLocalPlaylist = async (playlist: LocalPlaylist) => {
     if (!onPlayTrack) return;
     setImportError(null);
@@ -470,6 +491,15 @@ export const SyncDrawer: React.FC<SyncDrawerProps> = ({
               className="px-2.5 py-1 rounded-lg bg-white text-black text-[10px] font-semibold hover:bg-zinc-200 transition disabled:opacity-40 shrink-0"
             >
               {importing ? "..." : "Import"}
+            </button>
+            <button
+              type="button"
+              disabled={importing}
+              onClick={() => void handleImportDailyDrops()}
+              title="Nhập nhanh SoundCloud Daily Drops của tài khoản bạn"
+              className="px-2 py-1 rounded-lg bg-soundcloud/20 border border-soundcloud/40 text-soundcloud text-[10px] font-semibold hover:bg-soundcloud/30 transition disabled:opacity-40 shrink-0"
+            >
+              Daily Drops
             </button>
           </form>
 
