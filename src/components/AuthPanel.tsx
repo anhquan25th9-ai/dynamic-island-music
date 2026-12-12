@@ -15,6 +15,7 @@ export interface IslandAppearance {
   theme: IslandTheme;
   opacity: number;
   align: IslandAlignment;
+  clickThrough?: boolean;
 }
 
 const THEME_OPTIONS: Array<{ id: IslandTheme; label: string }> = [
@@ -227,6 +228,34 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
             Next Mon
           </motion.button>
         </div>
+
+        {/* Click-Through Mode Toggle (click tabs behind Dynamic Island; hold Alt to interact) */}
+        <motion.button
+          type="button"
+          whileTap={{ scale: SCALE.press }}
+          transition={SPRING.press}
+          onClick={() => {
+            const next = !appearance.clickThrough;
+            onAppearanceChange({ ...appearance, clickThrough: next });
+            if (isTauriRuntime()) {
+              void ipc.setClickThroughMode(next).catch(() => {});
+            }
+          }}
+          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[10px] font-medium border transition-colors ${
+            appearance.clickThrough
+              ? isFrosted
+                ? "bg-zinc-900 text-white border-zinc-900"
+                : "bg-white text-black border-white"
+              : isFrosted
+                ? "bg-black/[0.04] text-zinc-700 border-black/10 hover:bg-black/10"
+                : "bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10"
+          }`}
+        >
+          <span>Xuyên chuột bấm tab sau (giữ Alt để chạm)</span>
+          <span className="font-mono font-semibold">
+            {appearance.clickThrough ? "ON" : "OFF"}
+          </span>
+        </motion.button>
       </div>
 
       {/* Spotify PKCE */}

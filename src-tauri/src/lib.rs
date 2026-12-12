@@ -24,8 +24,9 @@ use crate::providers::MusicProvider;
 use crate::sync::db::SyncDatabase;
 use crate::sync::engine::SyncEngine;
 use crate::window::{
-    position_top_center, recenter_island, set_drawer_lock, set_ignore_cursor_events,
-    set_island_alignment, spawn_cursor_hit_tester, update_island_bounds, WindowHitState,
+    position_top_center, recenter_island, set_click_through_mode, set_drawer_lock,
+    set_ignore_cursor_events, set_island_alignment, spawn_cursor_hit_tester, update_island_bounds,
+    WindowHitState,
 };
 
 #[tauri::command]
@@ -437,6 +438,7 @@ pub fn run() {
             // Configure Windows System Tray icon & menu
             match MenuBuilder::new(app)
                 .text("toggle_island", "Show / Hide Island")
+                .text("toggle_click_through", "Click-Through Tabs (Hold Alt)")
                 .text("recenter", "Recenter Top-Center")
                 .separator()
                 .text("quit", "Quit")
@@ -456,6 +458,24 @@ pub fn run() {
                                         let _ = position_top_center(&window);
                                     }
                                 }
+                            }
+                            "toggle_click_through" => {
+                                let hit = app.state::<WindowHitState>();
+                                let next = hit
+                                    .click_through_mode
+                                    .lock()
+                                    .map(|mut g| {
+                                        *g = !*g;
+                                        *g
+                                    })
+                                    .unwrap_or(false);
+                                if next {
+                                    if let Some(window) = app.get_webview_window("main") {
+                                        let _ = window.set_ignore_cursor_events(true);
+                                    }
+                                    let _ = app.emit("island_hover_changed", false);
+                                }
+                                let _ = app.emit("click_through_changed", next);
                             }
                             "recenter" => {
                                 if let Some(window) = app.get_webview_window("main") {
@@ -520,6 +540,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             set_ignore_cursor_events,
+            set_click_through_mode,
             set_drawer_lock,
             update_island_bounds,
             recenter_island,

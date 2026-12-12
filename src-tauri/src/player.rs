@@ -33,7 +33,9 @@ const VK_MEDIA_PLAY_PAUSE: u8 = 0xB3;
 fn is_spotify_free_or_no_device(err: &ProviderError) -> bool {
     matches!(
         err,
-        ProviderError::Api { status: 403, .. } | ProviderError::NoActiveDevice
+        ProviderError::Api { status: 403, .. }
+            | ProviderError::NoActiveDevice
+            | ProviderError::NotAuthenticated(_)
     )
 }
 
@@ -247,19 +249,30 @@ impl UnifiedPlayer {
                         Ok(self.emit_state(app).await)
                     }
                     Err(err) if is_spotify_free_or_no_device(&err) => {
-                        // Spotify Free cannot start playback via Spotify Connect:
-                        // automatically find and play the matching track on SoundCloud!
+                        // Spotify Free / unauthenticated cannot start playback via Spotify Connect:
+                        // automatically find and play a full-length matching track on SoundCloud!
                         let query = format!("{} {}", normalize_title(&track.title), track.artist);
                         let candidates = self
                             .soundcloud
-                            .search_tracks(&query, 6)
+                            .search_tracks(&query, 12)
                             .await
                             .map_err(|e| format!("SoundCloud fallback failed: {}", e))?;
-                        let matched = find_best_match(&track, &candidates)
+                        let full_candidates: Vec<Track> = candidates
+                            .iter()
+                            .filter(|t| t.duration_ms > 45_000)
+                            .cloned()
+                            .collect();
+                        let pool = if full_candidates.is_empty() {
+                            candidates
+                        } else {
+                            full_candidates
+                        };
+                        let matched = find_best_match(&track, &pool)
                             .map(|m| m.track.clone())
-                            .or_else(|| candidates.into_iter().next())
+                            .or_else(|| pool.into_iter().next())
                             .ok_or_else(|| {
-                                "Spotify Free requires Premium; no SoundCloud match found".to_string()
+                                "No full-length SoundCloud match found for this Spotify track"
+                                    .to_string()
                             })?;
                         self.play_soundcloud_track(app, matched).await
                     }
@@ -335,13 +348,28 @@ impl UnifiedPlayer {
 
         let query = format!("{} {}", normalize_title(&track.title), track.artist);
         let candidates = target_provider
-            .search_tracks(&query, 8)
+            .search_tracks(&query, 12)
             .await
             .map_err(|e| format!("Fallback search failed: {}", e))?;
 
-        let matched = find_best_match(&track, &candidates)
+        let pool = if active_source == MusicSource::Spotify {
+            let full: Vec<Track> = candidates
+                .iter()
+                .filter(|t| t.duration_ms > 45_000)
+                .cloned()
+                .collect();
+            if full.is_empty() {
+                candidates
+            } else {
+                full
+            }
+        } else {
+            candidates
+        };
+
+        let matched = find_best_match(&track, &pool)
             .map(|m| m.track.clone())
-            .or_else(|| candidates.into_iter().next())
+            .or_else(|| pool.into_iter().next())
             .ok_or_else(|| "No matching track found on the other platform".to_string())?;
 
         self.play_track(app, matched).await

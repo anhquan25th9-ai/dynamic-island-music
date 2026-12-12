@@ -208,6 +208,41 @@ impl SoundCloudProvider {
         t.snipped.unwrap_or(false) || t.url.contains("/preview/")
     }
 
+    fn is_full_track(item: &ScTrack) -> bool {
+        if item.policy.as_deref() == Some("SNIP") {
+            return false;
+        }
+        if item.duration <= 31_000 {
+            return false;
+        }
+        if let Some(ref media) = item.media {
+            if !media.transcodings.is_empty()
+                && media
+                    .transcodings
+                    .iter()
+                    .all(|t| Self::is_preview_transcoding(t))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn filter_streamable_tracks(collection: Vec<ScTrack>, limit: usize) -> Vec<Track> {
+        let streamable: Vec<ScTrack> = collection
+            .into_iter()
+            .filter(|t| t.streamable.unwrap_or(true))
+            .collect();
+
+        let has_full = streamable.iter().any(Self::is_full_track);
+        streamable
+            .into_iter()
+            .filter(|t| !has_full || Self::is_full_track(t))
+            .take(limit)
+            .map(Self::map_sc_track)
+            .collect()
+    }
+
     fn select_playable_transcodings(transcodings: &[ScTranscoding]) -> Vec<ScTranscoding> {
         let mut eligible: Vec<(u8, bool, ScTranscoding)> = transcodings
             .iter()
@@ -478,12 +513,7 @@ impl SoundCloudProvider {
         }
 
         let payload: ScSearchResponse = resp.json().await?;
-        Ok(payload
-            .collection
-            .into_iter()
-            .filter(|t| t.streamable.unwrap_or(true))
-            .map(Self::map_sc_track)
-            .collect())
+        Ok(Self::filter_streamable_tracks(payload.collection, limit.clamp(1, 20)))
     }
 
     async fn resolve_url_json(&self, url: &str) -> Result<serde_json::Value, ProviderError> {
@@ -890,13 +920,14 @@ impl MusicProvider for SoundCloudProvider {
 
     async fn search_tracks(&self, query: &str, limit: usize) -> Result<Vec<Track>, ProviderError> {
         let mut client_id = self.ensure_client_id(false).await?;
+        let fetch_limit = (limit.saturating_mul(2)).clamp(10, 20).to_string();
         let mut resp = self
             .http
             .get("https://api-v2.soundcloud.com/search/tracks")
             .query(&[
                 ("q", query),
                 ("client_id", client_id.as_str()),
-                ("limit", &limit.min(20).to_string()),
+                ("limit", fetch_limit.as_str()),
             ])
             .send()
             .await?;
@@ -909,7 +940,7 @@ impl MusicProvider for SoundCloudProvider {
                 .query(&[
                     ("q", query),
                     ("client_id", client_id.as_str()),
-                    ("limit", &limit.min(20).to_string()),
+                    ("limit", fetch_limit.as_str()),
                 ])
                 .send()
                 .await?;
@@ -922,12 +953,7 @@ impl MusicProvider for SoundCloudProvider {
         }
 
         let payload: ScSearchResponse = resp.json().await?;
-        Ok(payload
-            .collection
-            .into_iter()
-            .filter(|t| t.streamable.unwrap_or(true))
-            .map(Self::map_sc_track)
-            .collect())
+        Ok(Self::filter_streamable_tracks(payload.collection, limit.min(20)))
     }
 
     async fn add_tracks_to_playlist(
@@ -1033,6 +1059,7 @@ struct ScTrack {
     permalink_url: Option<String>,
     track_authorization: Option<String>,
     streamable: Option<bool>,
+    policy: Option<String>,
     user: ScUser,
     media: Option<ScMedia>,
     publisher_metadata: Option<ScPublisherMetadata>,

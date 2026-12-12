@@ -5,11 +5,27 @@ use tracing::{debug, warn};
 
 use crate::ipc::IslandBounds;
 
+#[cfg(target_os = "windows")]
+fn is_alt_key_pressed() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+    }
+    const VK_MENU: i32 = 0x12;
+    unsafe { (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0 }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_alt_key_pressed() -> bool {
+    false
+}
+
 /// Shared dynamic hit-testing region for the Dynamic Island pill.
 pub struct WindowHitState {
     pub bounds: Arc<Mutex<IslandBounds>>,
     pub is_ignoring: Arc<Mutex<bool>>,
     pub drawer_locked: Arc<Mutex<bool>>,
+    pub click_through_mode: Arc<Mutex<bool>>,
     pub monitor_index: Arc<Mutex<Option<usize>>>,
 }
 
@@ -19,6 +35,7 @@ impl Default for WindowHitState {
             bounds: Arc::new(Mutex::new(IslandBounds::default())),
             is_ignoring: Arc::new(Mutex::new(true)),
             drawer_locked: Arc::new(Mutex::new(false)),
+            click_through_mode: Arc::new(Mutex::new(false)),
             monitor_index: Arc::new(Mutex::new(None)),
         }
     }
@@ -125,11 +142,26 @@ pub fn spawn_cursor_hit_tester(app: AppHandle) {
             let local_x = (cursor.x - win_pos.x as f64) / scale;
             let local_y = (cursor.y - win_pos.y as f64) / scale;
 
-            let pad = 10.0;
-            let inside = local_x >= (bounds.x - pad)
+            let click_through = state
+                .click_through_mode
+                .lock()
+                .map(|g| *g)
+                .unwrap_or(false);
+
+            // Exact pill bounds (2px tolerance) so nearby browser tabs remain clickable
+            let pad = 2.0;
+            let over_pill = local_x >= (bounds.x - pad)
                 && local_x <= (bounds.x + bounds.width + pad)
                 && local_y >= (bounds.y - pad)
                 && local_y <= (bounds.y + bounds.height + pad);
+
+            // In Click-Through Mode, clicks pass straight through to tabs behind the pill
+            // unless the user holds Alt while hovering the pill to interact.
+            let inside = if click_through {
+                over_pill && is_alt_key_pressed()
+            } else {
+                over_pill
+            };
 
             if inside {
                 outside_ticks = 0;
@@ -174,6 +206,28 @@ pub fn set_ignore_cursor_events(
     if let Ok(mut guard) = state.is_ignoring.lock() {
         *guard = ignore;
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_click_through_mode(
+    app: AppHandle,
+    state: tauri::State<'_, WindowHitState>,
+    enabled: bool,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.click_through_mode.lock() {
+        *guard = enabled;
+    }
+    if enabled {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_ignore_cursor_events(true);
+        }
+        if let Ok(mut guard) = state.is_ignoring.lock() {
+            *guard = true;
+        }
+        let _ = app.emit("island_hover_changed", false);
+    }
+    let _ = app.emit("click_through_changed", enabled);
     Ok(())
 }
 

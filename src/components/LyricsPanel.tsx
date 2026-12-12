@@ -317,9 +317,10 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
                 <div className="space-y-1.5 pb-8">
                   {lyrics.lines.map((line, i) => {
                     const isActive = i === activeIndex;
+                    const isUpcoming = activeIndex >= 0 && i > activeIndex;
                     const dist =
                       activeIndex >= 0 ? Math.abs(i - activeIndex) : 0;
-                    const isFar = activeIndex >= 0 && dist > 1;
+                    const isFar = activeIndex >= 0 && dist > 2;
 
                     return (
                       <motion.button
@@ -334,15 +335,15 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
                         className={`block w-full text-left rounded-lg px-2.5 py-1 transition-all duration-200 ${
                           isActive
                             ? "text-white font-semibold text-[12.5px] bg-white/[0.10]"
-                            : isFar
-                              ? "text-zinc-400 text-[11px] opacity-40 blur-[0.6px] hover:opacity-90 hover:blur-none hover:text-zinc-200"
-                              : "text-zinc-300/85 hover:text-white text-[11.5px]"
+                            : isUpcoming
+                              ? `text-zinc-500 hover:text-zinc-200 text-[11.5px] ${isFar ? "opacity-55" : "opacity-85"}`
+                              : "text-white/80 hover:text-white text-[11.5px]"
                         }`}
                         style={
                           isActive
                             ? {
-                                borderLeft: `2px solid rgb(${accentRgb})`,
-                                textShadow: `0 0 12px rgba(${accentRgb}, 0.55)`,
+                                borderLeft: `2px solid #ffffff`,
+                                textShadow: `0 0 12px rgba(255, 255, 255, 0.55)`,
                               }
                             : undefined
                         }

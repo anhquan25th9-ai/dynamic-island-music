@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { listen } from "@tauri-apps/api/event";
 import { useIslandController } from "../hooks/useIslandController";
 import { useLiveLyrics } from "../hooks/useLiveLyrics";
 import { ipc, isTauriRuntime, type IslandAlignment } from "../types/ipc";
@@ -164,7 +165,24 @@ export const DynamicIsland: React.FC = () => {
     if (appearance.align !== "center") {
       void ipc.setIslandAlignment(appearance.align, false).catch(() => {});
     }
-    // Only apply saved alignment once on initial mount
+    if (appearance.clickThrough) {
+      void ipc.setClickThroughMode(true).catch(() => {});
+    }
+    const unlisten = listen<boolean>("click_through_changed", (event) => {
+      setAppearance((prev) => {
+        const next = { ...prev, clickThrough: event.payload };
+        try {
+          localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+    // Only apply saved alignment & click-through once on initial mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -408,21 +426,22 @@ export const DynamicIsland: React.FC = () => {
   const secondaryTextCls = isFrosted ? "text-zinc-600" : "text-zinc-400";
   const subtleDividerCls = isFrosted ? "bg-black/15" : "bg-white/15";
   const karaokePct = Math.round(Math.min(1, Math.max(0, lineProgress)) * 100);
-  const karaokeTailPct = Math.min(100, karaokePct + 6);
+  const karaokeTailPct = Math.min(100, karaokePct + 4);
+  // Lyrics: sung = crisp white, upcoming = clean gray (dark/light theme aware)
   const karaokeLyricStyle: React.CSSProperties = isFrosted
     ? {
-        backgroundImage: `linear-gradient(90deg, #09090b 0%, rgb(${accentRgb}) ${karaokePct}%, rgba(9, 9, 11, 0.38) ${karaokeTailPct}%)`,
+        backgroundImage: `linear-gradient(90deg, #09090b 0%, #09090b ${karaokePct}%, rgba(113, 113, 122, 0.55) ${karaokeTailPct}%)`,
         WebkitBackgroundClip: "text",
         backgroundClip: "text",
         WebkitTextFillColor: "transparent",
-        filter: `drop-shadow(0 0 calc(4px + 10px * var(--lyric-glow, 0.4)) rgba(${accentRgb}, calc(0.35 + 0.45 * var(--lyric-glow, 0.4))))`,
+        filter: `drop-shadow(0 0 calc(3px + 7px * var(--lyric-glow, 0.35)) rgba(${accentRgb}, calc(0.28 + 0.4 * var(--lyric-glow, 0.35))))`,
       }
     : {
-        backgroundImage: `linear-gradient(90deg, #ffffff 0%, rgb(${accentRgb}) ${karaokePct}%, rgba(255, 255, 255, 0.42) ${karaokeTailPct}%)`,
+        backgroundImage: `linear-gradient(90deg, #ffffff 0%, #ffffff ${karaokePct}%, rgba(161, 161, 170, 0.65) ${karaokeTailPct}%)`,
         WebkitBackgroundClip: "text",
         backgroundClip: "text",
         WebkitTextFillColor: "transparent",
-        filter: `drop-shadow(0 0 calc(5px + 12px * var(--lyric-glow, 0.4)) rgba(${accentRgb}, calc(0.45 + 0.5 * var(--lyric-glow, 0.4))))`,
+        filter: `drop-shadow(0 0 calc(4px + 10px * var(--lyric-glow, 0.35)) rgba(255, 255, 255, calc(0.25 + 0.45 * var(--lyric-glow, 0.35))))`,
       };
 
   return (

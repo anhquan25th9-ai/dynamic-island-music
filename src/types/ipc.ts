@@ -158,6 +158,8 @@ export const isTauriRuntime = (): boolean =>
 export const ipc = {
   setIgnoreCursorEvents: (ignore: boolean) =>
     invoke<void>("set_ignore_cursor_events", { ignore }),
+  setClickThroughMode: (enabled: boolean) =>
+    invoke<void>("set_click_through_mode", { enabled }),
   setDrawerLock: (locked: boolean) =>
     invoke<void>("set_drawer_lock", { locked }),
   updateIslandBounds: (bounds: IslandBounds) =>
