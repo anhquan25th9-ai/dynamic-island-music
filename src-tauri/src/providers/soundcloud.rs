@@ -126,11 +126,12 @@ impl SoundCloudProvider {
         let next_idx = if forward {
             match q.current_index {
                 Some(idx) if idx + 1 < q.queue.len() => idx + 1,
-                _ => 0,
+                // Reached end of queue: return None so Auto-Play Related Radio fetches a fresh track
+                _ => return None,
             }
         } else {
             match q.current_index {
-                Some(0) | None => q.queue.len() - 1,
+                Some(0) | None => 0,
                 Some(idx) => idx - 1,
             }
         };
