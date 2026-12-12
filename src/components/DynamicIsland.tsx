@@ -172,7 +172,7 @@ export const DynamicIsland: React.FC = () => {
       setAppearance((prev) => {
         const next = { ...prev, clickThrough: event.payload };
         try {
-          localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(next));
+          localStorage.setItem("island_appearance", JSON.stringify(next));
         } catch {
           // ignore
         }
