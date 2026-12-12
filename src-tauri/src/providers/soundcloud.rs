@@ -238,11 +238,17 @@ impl SoundCloudProvider {
         ))
     }
 
+    pub async fn set_queue(&self, tracks: Vec<Track>) {
+        let mut q = self.queue_state.lock().await;
+        q.current_index = if tracks.is_empty() { None } else { Some(0) };
+        q.queue = tracks;
+    }
+
     pub async fn record_track_in_queue(&self, track: Track) {
         let mut q = self.queue_state.lock().await;
         if let Some(pos) = q.queue.iter().position(|t| t.id == track.id) {
             q.current_index = Some(pos);
-        } else {
+        } else if q.queue.len() <= 1 {
             q.queue.push(track);
             q.current_index = Some(q.queue.len() - 1);
         }
@@ -1131,7 +1137,7 @@ impl MusicProvider for SoundCloudProvider {
             }
         }
 
-        for chunk in stub_ids.chunks(50) {
+        for chunk in stub_ids.chunks(20) {
             let ids = chunk.join(",");
             if let Ok(batch_resp) = self
                 .http
@@ -1140,8 +1146,12 @@ impl MusicProvider for SoundCloudProvider {
                 .send()
                 .await
             {
-                if let Ok(batch_tracks) = batch_resp.json::<Vec<ScTrack>>().await {
-                    resolved_tracks.extend(batch_tracks.into_iter().map(Self::map_sc_track));
+                if let Ok(raw_items) = batch_resp.json::<Vec<serde_json::Value>>().await {
+                    for val in raw_items {
+                        if let Ok(sc_track) = serde_json::from_value::<ScTrack>(val) {
+                            resolved_tracks.push(Self::map_sc_track(sc_track));
+                        }
+                    }
                 }
             }
         }

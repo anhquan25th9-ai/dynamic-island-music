@@ -189,6 +189,8 @@ export const ipc = {
     invoke<void>("prefetch_soundcloud_next", { trackId }),
   stepSoundcloudQueue: (forward: boolean) =>
     invoke<Track | null>("step_soundcloud_queue", { forward }),
+  setSoundcloudQueue: (tracks: Track[]) =>
+    invoke<void>("set_soundcloud_queue", { tracks }),
 
   getAuthStatus: () => invoke<AuthStatus>("get_auth_status"),
   startSpotifyAuth: (clientId: string) =>

@@ -135,6 +135,15 @@ async fn step_soundcloud_queue(
 }
 
 #[tauri::command]
+async fn set_soundcloud_queue(
+    player: tauri::State<'_, UnifiedPlayer>,
+    tracks: Vec<Track>,
+) -> Result<(), String> {
+    player.soundcloud.set_queue(tracks).await;
+    Ok(())
+}
+
+#[tauri::command]
 async fn get_auth_status(player: tauri::State<'_, UnifiedPlayer>) -> Result<AuthStatus, String> {
     Ok(player.get_auth_status().await)
 }
@@ -641,6 +650,7 @@ pub fn run() {
             get_cached_soundcloud_audio,
             prefetch_soundcloud_next,
             step_soundcloud_queue,
+            set_soundcloud_queue,
             get_auth_status,
             start_spotify_auth,
             save_soundcloud_token,

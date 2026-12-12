@@ -115,6 +115,7 @@ export function useIslandController() {
   const isLoadingAudioRef = useRef(false);
   const playRequestIdRef = useRef(0);
   const playedIdsRef = useRef<Set<string>>(new Set());
+  const playTrackRef = useRef<((track: Track) => Promise<void>) | null>(null);
 
   const setLoadingState = useCallback((loading: boolean) => {
     isLoadingAudioRef.current = loading;
@@ -209,7 +210,11 @@ export function useIslandController() {
         const currentId = currentTrackRef.current?.id ?? null;
         const nextTrackItem = await ipc.stepSoundcloudQueue(forward);
         if (nextTrackItem && (!forward || nextTrackItem.id !== currentId)) {
-          await playSoundCloudNative(nextTrackItem);
+          if (nextTrackItem.source === "spotify" && playTrackRef.current) {
+            await playTrackRef.current(nextTrackItem);
+          } else {
+            await playSoundCloudNative(nextTrackItem);
+          }
           return;
         }
 
@@ -249,7 +254,9 @@ export function useIslandController() {
           const updatedTrack = shouldUpdateDuration
             ? { ...prev.track, duration_ms: durMs }
             : prev.track;
-          return { ...prev, track: updatedTrack, progress_ms: posMs };
+          playTrackRef.current = playTrack;
+
+  return { ...prev, track: updatedTrack, progress_ms: posMs };
         });
       },
       onPlayingChange: (playing) => {
@@ -321,7 +328,9 @@ export function useIslandController() {
             prev.active_source === "soundcloud" &&
             (webAudioPlayer.hasAudioLoaded() || isLoadingAudioRef.current)
           ) {
-            return {
+            playTrackRef.current = playTrack;
+
+  return {
               ...prev,
               spotify_connected: next.spotify_connected,
               soundcloud_connected: next.soundcloud_connected,
@@ -406,7 +415,9 @@ export function useIslandController() {
           prev.progress_ms + 500,
           prev.track.duration_ms
         );
-        return { ...prev, progress_ms: nextMs };
+        playTrackRef.current = playTrack;
+
+  return { ...prev, progress_ms: nextMs };
       });
     }, 500);
     return () => window.clearInterval(timer);
@@ -463,7 +474,9 @@ export function useIslandController() {
         const list = DEMO_TRACKS[p.active_source];
         const idx = list.findIndex((t) => t?.id === p.track?.id);
         const nextItem = list[(idx + 1) % list.length];
-        return { ...p, track: nextItem, progress_ms: 0, is_playing: true };
+        playTrackRef.current = playTrack;
+
+  return { ...p, track: nextItem, progress_ms: 0, is_playing: true };
       });
       triggerTrackPeek();
       return;
@@ -486,7 +499,9 @@ export function useIslandController() {
         const list = DEMO_TRACKS[p.active_source];
         const idx = list.findIndex((t) => t?.id === p.track?.id);
         const prevItem = list[(idx - 1 + list.length) % list.length];
-        return { ...p, track: prevItem, progress_ms: 0, is_playing: true };
+        playTrackRef.current = playTrack;
+
+  return { ...p, track: prevItem, progress_ms: 0, is_playing: true };
       });
       triggerTrackPeek();
       return;
@@ -673,7 +688,9 @@ export function useIslandController() {
       setPlayerState((p) => {
         const nextSource: MusicSource =
           p.active_source === "spotify" ? "soundcloud" : "spotify";
-        return {
+        playTrackRef.current = playTrack;
+
+  return {
           ...p,
           active_source: nextSource,
           track: DEMO_TRACKS[nextSource][0],
@@ -709,6 +726,8 @@ export function useIslandController() {
       }
     }
   }, [playSoundCloudNative, setLoadingState]);
+
+  playTrackRef.current = playTrack;
 
   return {
     playerState,

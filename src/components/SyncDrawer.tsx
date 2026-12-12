@@ -365,6 +365,7 @@ export const SyncDrawer: React.FC<SyncDrawerProps> = ({
         setImportError("Playlist này chưa có bài hát nào.");
         return;
       }
+      await ipc.setSoundcloudQueue(tracks);
       onPlayTrack(tracks[0]);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : String(err));
