@@ -119,12 +119,21 @@ export interface AutoSyncRule {
   last_run_at: string | null;
 }
 
+export interface SoundCloudAudioStream {
+  track_id: string;
+  mime_type: string;
+  is_mse_fmp4: boolean;
+  segments_b64: string[];
+}
+
 export const isTauriRuntime = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export const ipc = {
   setIgnoreCursorEvents: (ignore: boolean) =>
     invoke<void>("set_ignore_cursor_events", { ignore }),
+  setDrawerLock: (locked: boolean) =>
+    invoke<void>("set_drawer_lock", { locked }),
   updateIslandBounds: (bounds: IslandBounds) =>
     invoke<void>("update_island_bounds", { bounds }),
   recenterIsland: () => invoke<void>("recenter_island"),
@@ -141,6 +150,10 @@ export const ipc = {
     invoke<PlayerState>("switch_source", { source }),
   playSoundcloudTrack: (track: Track) =>
     invoke<PlayerState>("play_soundcloud_track", { track }),
+  fetchSoundcloudAudio: (trackId: string) =>
+    invoke<SoundCloudAudioStream>("fetch_soundcloud_audio", { trackId }),
+  stepSoundcloudQueue: (forward: boolean) =>
+    invoke<Track | null>("step_soundcloud_queue", { forward }),
 
   getAuthStatus: () => invoke<AuthStatus>("get_auth_status"),
   startSpotifyAuth: (clientId: string) =>

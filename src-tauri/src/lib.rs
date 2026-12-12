@@ -6,12 +6,13 @@ mod shortcuts;
 mod sync;
 mod window;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tracing::info;
 
 use crate::ipc::{
     AuthStatus, AutoSyncRule, MusicSource, PlayerState, PlaylistSummary, QueueState,
-    SearchResults, SyncRequest, SyncedLyrics, Track, TrackMapping, UnmatchedTrackItem,
+    SearchResults, SoundCloudAudioStream, SyncRequest, SyncedLyrics, Track, TrackMapping,
+    UnmatchedTrackItem,
 };
 use crate::lyrics::LyricsClient;
 use crate::player::UnifiedPlayer;
@@ -19,8 +20,8 @@ use crate::providers::MusicProvider;
 use crate::sync::db::SyncDatabase;
 use crate::sync::engine::SyncEngine;
 use crate::window::{
-    position_top_center, recenter_island, set_ignore_cursor_events, spawn_cursor_hit_tester,
-    update_island_bounds, WindowHitState,
+    position_top_center, recenter_island, set_drawer_lock, set_ignore_cursor_events,
+    spawn_cursor_hit_tester, update_island_bounds, WindowHitState,
 };
 
 #[tauri::command]
@@ -86,6 +87,26 @@ async fn play_soundcloud_track(
     track: Track,
 ) -> Result<PlayerState, String> {
     player.play_soundcloud_track(&app, track).await
+}
+
+#[tauri::command]
+async fn fetch_soundcloud_audio(
+    player: tauri::State<'_, UnifiedPlayer>,
+    track_id: String,
+) -> Result<SoundCloudAudioStream, String> {
+    player
+        .soundcloud
+        .fetch_audio_stream(&track_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn step_soundcloud_queue(
+    player: tauri::State<'_, UnifiedPlayer>,
+    forward: bool,
+) -> Result<Option<Track>, String> {
+    Ok(player.soundcloud.step_queue(forward).await)
 }
 
 #[tauri::command]
@@ -306,8 +327,9 @@ pub fn run() {
             let sc_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let player = sc_handle.state::<UnifiedPlayer>();
-                if player.soundcloud.ensure_client_id().await.is_ok() {
-                    let _ = player.refresh_from_active_provider(&sc_handle).await;
+                if player.soundcloud.ensure_client_id(false).await.is_ok() {
+                    let state = player.get_state().await;
+                    let _ = sc_handle.emit("player_state_changed", &state);
                 }
             });
 
@@ -316,6 +338,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             set_ignore_cursor_events,
+            set_drawer_lock,
             update_island_bounds,
             recenter_island,
             get_player_state,
@@ -326,6 +349,8 @@ pub fn run() {
             set_volume,
             switch_source,
             play_soundcloud_track,
+            fetch_soundcloud_audio,
+            step_soundcloud_queue,
             get_auth_status,
             start_spotify_auth,
             save_soundcloud_token,

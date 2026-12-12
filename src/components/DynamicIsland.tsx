@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useIslandController } from "../hooks/useIslandController";
 import { useLiveLyrics } from "../hooks/useLiveLyrics";
+import { ipc, isTauriRuntime } from "../types/ipc";
 import { extractDominantColor } from "../utils/dominantColor";
 import { BLUR, SCALE, SPRING, TRANSITION } from "../utils/motionTokens";
 import { AudioVisualizer } from "./AudioVisualizer";
@@ -71,6 +72,7 @@ export const DynamicIsland: React.FC = () => {
     syncProgress,
     isHovered,
     isPeeking,
+    isLoadingAudio,
     setIsHovered,
     reportBounds,
     togglePlay,
@@ -139,6 +141,12 @@ export const DynamicIsland: React.FC = () => {
     reader.readAsDataURL(file);
     e.target.value = "";
   };
+
+  // Lock window interactivity while any drawer (Search/Sync/Auth) is open so inputs & <select> never lose focus
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void ipc.setDrawerLock(drawer !== "none").catch(() => {});
+  }, [drawer]);
 
   const collapseNow = () => {
     setDrawer("none");
@@ -223,11 +231,12 @@ export const DynamicIsland: React.FC = () => {
 
   const titleText =
     track?.title ?? (isSpotify ? "Spotify Ready" : "SoundCloud Ready");
-  const artistText =
-    track?.artist ??
-    (playerState.spotify_connected || playerState.soundcloud_connected
-      ? "Play a track to begin"
-      : "Hover & connect account");
+  const artistText = isLoadingAudio
+    ? "Đang tải luồng âm thanh..."
+    : (track?.artist ??
+      (isSpotify
+        ? "Mở Spotify hoặc tìm bài ở 🔍"
+        : "Bấm 🔍 để tìm & phát nhạc ngay"));
   const needsMarquee = titleText.length > 18;
 
   return (
@@ -609,7 +618,13 @@ export const DynamicIsland: React.FC = () => {
                   <motion.button
                     whileTap={{ scale: SCALE.press }}
                     transition={SPRING.press}
-                    onClick={() => void togglePlay()}
+                    onClick={() => {
+                      if (!track && !isSpotify) {
+                        setDrawer("search");
+                        return;
+                      }
+                      void togglePlay();
+                    }}
                     aria-label={playerState.is_playing ? "Pause" : "Play"}
                     title={playerState.is_playing ? "Pause" : "Play"}
                     className="w-8 h-8 rounded-full bg-white text-black hover:bg-zinc-200 flex items-center justify-center transition-colors duration-150 shadow-md"

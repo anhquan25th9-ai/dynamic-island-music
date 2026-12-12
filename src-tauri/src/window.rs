@@ -9,6 +9,7 @@ use crate::ipc::IslandBounds;
 pub struct WindowHitState {
     pub bounds: Arc<Mutex<IslandBounds>>,
     pub is_ignoring: Arc<Mutex<bool>>,
+    pub drawer_locked: Arc<Mutex<bool>>,
 }
 
 impl Default for WindowHitState {
@@ -16,12 +17,12 @@ impl Default for WindowHitState {
         Self {
             bounds: Arc::new(Mutex::new(IslandBounds::default())),
             is_ignoring: Arc::new(Mutex::new(true)),
+            drawer_locked: Arc::new(Mutex::new(false)),
         }
     }
 }
 
 /// Centers the overlay window horizontally at the top edge of the primary (or current) monitor.
-/// Accounts for multi-monitor offsets and DPI scale factors.
 pub fn position_top_center(window: &WebviewWindow) -> Result<(), String> {
     let monitor = window
         .current_monitor()
@@ -49,17 +50,14 @@ pub fn position_top_center(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-/// Starts a lightweight background cursor watcher that toggles `set_ignore_cursor_events`
-/// dynamically based on whether the mouse pointer is inside the active pill bounds.
-///
-/// Why this is essential on Windows:
-/// Once `set_ignore_cursor_events(true)` is enabled, DOM `mouseenter` events cannot fire.
-/// Polling cursor position in Rust at 40ms (~25Hz, <0.2% CPU) detects when the cursor enters
-/// the pill rectangle and immediately restores pointer interactivity (`false`), then restores
-/// click-through (`true`) as soon as the cursor leaves.
+/// Lightweight cursor hit-tester that toggles `set_ignore_cursor_events` cleanly:
+/// - When `drawer_locked` is true (Search/Lyrics/Sync/Auth drawer open), keeps cursor
+///   interactivity enabled so typing and `<select>` dropdowns never lose focus or flicker.
+/// - Adds a 160ms leave grace period (4 ticks) so grazing the pill edge never flickers.
 pub fn spawn_cursor_hit_tester(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut last_inside = false;
+        let mut outside_ticks: u8 = 0;
         let mut interval = tokio::time::interval(Duration::from_millis(40));
 
         loop {
@@ -68,6 +66,20 @@ pub fn spawn_cursor_hit_tester(app: AppHandle) {
             let Some(window) = app.get_webview_window("main") else {
                 continue;
             };
+
+            let state = app.state::<WindowHitState>();
+            let locked = state.drawer_locked.lock().map(|g| *g).unwrap_or(false);
+            if locked {
+                outside_ticks = 0;
+                if !last_inside {
+                    last_inside = true;
+                    let _ = window.set_ignore_cursor_events(false);
+                    if let Ok(mut g) = state.is_ignoring.lock() {
+                        *g = false;
+                    }
+                }
+                continue;
+            }
 
             let Ok(cursor) = window.cursor_position() else {
                 continue;
@@ -79,32 +91,43 @@ pub fn spawn_cursor_hit_tester(app: AppHandle) {
                 continue;
             };
 
-            let state = app.state::<WindowHitState>();
             let bounds = match state.bounds.lock() {
                 Ok(guard) => *guard,
                 Err(_) => continue,
             };
 
-            // Convert physical cursor coordinates to logical window-local coordinates
             let local_x = (cursor.x - win_pos.x as f64) / scale;
             let local_y = (cursor.y - win_pos.y as f64) / scale;
 
-            // Add a small 6px interactive padding so edge hovers feel effortless
-            let pad = 6.0;
+            let pad = 10.0;
             let inside = local_x >= (bounds.x - pad)
                 && local_x <= (bounds.x + bounds.width + pad)
                 && local_y >= (bounds.y - pad)
                 && local_y <= (bounds.y + bounds.height + pad);
 
-            if inside != last_inside {
-                last_inside = inside;
-                let ignore = !inside;
-                if let Err(err) = window.set_ignore_cursor_events(ignore) {
-                    warn!("Failed to toggle ignore_cursor_events({}): {}", ignore, err);
-                } else if let Ok(mut guard) = state.is_ignoring.lock() {
-                    *guard = ignore;
+            if inside {
+                outside_ticks = 0;
+                if !last_inside {
+                    last_inside = true;
+                    if let Err(err) = window.set_ignore_cursor_events(false) {
+                        warn!("Failed to enable cursor events: {}", err);
+                    } else if let Ok(mut guard) = state.is_ignoring.lock() {
+                        *guard = false;
+                    }
+                    let _ = app.emit("island_hover_changed", true);
                 }
-                let _ = app.emit("island_hover_changed", inside);
+            } else if last_inside {
+                outside_ticks = outside_ticks.saturating_add(1);
+                if outside_ticks >= 4 {
+                    last_inside = false;
+                    outside_ticks = 0;
+                    if let Err(err) = window.set_ignore_cursor_events(true) {
+                        warn!("Failed to restore click-through: {}", err);
+                    } else if let Ok(mut guard) = state.is_ignoring.lock() {
+                        *guard = true;
+                    }
+                    let _ = app.emit("island_hover_changed", false);
+                }
             }
         }
     });
@@ -124,6 +147,27 @@ pub fn set_ignore_cursor_events(
         .map_err(|e| e.to_string())?;
     if let Ok(mut guard) = state.is_ignoring.lock() {
         *guard = ignore;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_drawer_lock(
+    app: AppHandle,
+    state: tauri::State<'_, WindowHitState>,
+    locked: bool,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.drawer_locked.lock() {
+        *guard = locked;
+    }
+    if locked {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_ignore_cursor_events(false);
+            let _ = window.set_focus();
+        }
+        if let Ok(mut guard) = state.is_ignoring.lock() {
+            *guard = false;
+        }
     }
     Ok(())
 }

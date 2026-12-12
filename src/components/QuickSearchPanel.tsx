@@ -80,10 +80,10 @@ export const QuickSearchPanel: React.FC<QuickSearchPanelProps> = ({
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = query.trim();
+  const runSearch = async (rawQuery: string) => {
+    const q = rawQuery.trim();
     if (!q) return;
+    setQuery(q);
     setSearchError(null);
 
     if (!isTauriRuntime()) {
@@ -106,13 +106,18 @@ export const QuickSearchPanel: React.FC<QuickSearchPanelProps> = ({
       const res = await ipc.searchAll(q);
       setResults(res);
       if (res.spotify.length === 0 && res.soundcloud.length === 0) {
-        setSearchError("No tracks found. Try another keyword.");
+        setSearchError("Không tìm thấy bài hát. Thử từ khóa khác nhé.");
       }
     } catch (err) {
       setSearchError(String(err));
     } finally {
       setSearching(false);
     }
+  };
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runSearch(query);
   };
 
   const combined = [...results.spotify, ...results.soundcloud];
@@ -152,9 +157,25 @@ export const QuickSearchPanel: React.FC<QuickSearchPanelProps> = ({
             {searchError}
           </p>
         ) : combined.length === 0 ? (
-          <p className="text-[11px] text-zinc-500 text-center py-8">
-            Type a track or artist name to search both platforms simultaneously.
-          </p>
+          <div className="py-4 space-y-2.5 text-center">
+            <p className="text-[11px] text-zinc-400">
+              Chọn nhanh hoặc gõ tên bài hát bất kỳ để phát ngay:
+            </p>
+            <div className="flex flex-wrap justify-center gap-1.5">
+              {["Sơn Tùng", "Lofi Chill", "The Weeknd", "Nightcall", "V-Pop"].map(
+                (chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => void runSearch(chip)}
+                    className="px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-white/15 border border-white/10 text-[10px] text-zinc-200 transition-colors"
+                  >
+                    {chip}
+                  </button>
+                )
+              )}
+            </div>
+          </div>
         ) : (
           combined.map((item) => (
             <button

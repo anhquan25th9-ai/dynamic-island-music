@@ -1,7 +1,8 @@
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 use tracing::{info, warn};
 
+use crate::ipc::MusicSource;
 use crate::player::UnifiedPlayer;
 
 /// Registers hardware media keys (Play/Pause, Next, Previous) globally so the
@@ -23,6 +24,19 @@ pub fn register_media_shortcuts(app: &AppHandle) {
             let key = s.key;
             tauri::async_runtime::spawn(async move {
                 let player = handle.state::<UnifiedPlayer>();
+                let source = player.state.lock().await.active_source;
+
+                if source == MusicSource::Soundcloud {
+                    let action = match key {
+                        Code::MediaPlayPause => "play_pause",
+                        Code::MediaTrackNext => "next",
+                        Code::MediaTrackPrevious => "prev",
+                        _ => return,
+                    };
+                    let _ = handle.emit("media_key_pressed", action);
+                    return;
+                }
+
                 let result = match key {
                     Code::MediaPlayPause => player.toggle_play(&handle).await,
                     Code::MediaTrackNext => player.next_track(&handle).await,

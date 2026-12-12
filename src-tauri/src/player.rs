@@ -5,7 +5,6 @@ use tokio::sync::Mutex;
 use tracing::debug;
 
 use crate::ipc::{AuthStatus, MusicSource, PlayerState, QueueState, SearchResults, Track};
-use crate::providers::audio::AudioEngine;
 use crate::providers::soundcloud::SoundCloudProvider;
 use crate::providers::spotify::SpotifyProvider;
 use crate::providers::{MusicProvider, ProviderError};
@@ -46,9 +45,8 @@ pub struct UnifiedPlayer {
 
 impl UnifiedPlayer {
     pub fn new() -> Self {
-        let audio = Arc::new(AudioEngine::new());
         let spotify = Arc::new(SpotifyProvider::new());
-        let soundcloud = Arc::new(SoundCloudProvider::new(audio));
+        let soundcloud = Arc::new(SoundCloudProvider::new());
 
         Self {
             state: Arc::new(Mutex::new(PlayerState::default())),
@@ -89,6 +87,10 @@ impl UnifiedPlayer {
 
     pub async fn refresh_from_active_provider(&self, app: &AppHandle) -> Result<PlayerState, String> {
         let active_source = self.state.lock().await.active_source;
+        // SoundCloud playback state is owned natively by the WebView2 MSE audio element
+        if active_source == MusicSource::Soundcloud {
+            return Ok(self.get_state().await);
+        }
         let provider = self.provider_for(active_source);
 
         if !provider.is_authenticated().await {
@@ -216,29 +218,12 @@ impl UnifiedPlayer {
     }
 
     pub async fn play_soundcloud_track(&self, app: &AppHandle, track: Track) -> Result<PlayerState, String> {
+        self.soundcloud.record_track_in_queue(track.clone()).await;
         {
             let mut guard = self.state.lock().await;
             guard.active_source = MusicSource::Soundcloud;
-            guard.track = Some(track.clone());
+            guard.track = Some(track);
             guard.progress_ms = 0;
-            guard.is_playing = false;
-            guard.error = None;
-        }
-        // Emit immediately so UI displays the selected track while audio buffers (~1s)
-        let _ = self.emit_state(app).await;
-
-        if let Err(err) = self.soundcloud.play_track(track).await {
-            let msg = err.to_string();
-            {
-                let mut guard = self.state.lock().await;
-                guard.is_playing = false;
-                guard.error = Some(msg.clone());
-            }
-            let _ = self.emit_state(app).await;
-            return Err(msg);
-        }
-        {
-            let mut guard = self.state.lock().await;
             guard.is_playing = true;
             guard.error = None;
         }

@@ -41,7 +41,7 @@ pub struct PlayerState {
 impl Default for PlayerState {
     fn default() -> Self {
         Self {
-            active_source: MusicSource::Spotify,
+            active_source: MusicSource::Soundcloud,
             is_playing: false,
             is_liked: false,
             track: None,
@@ -195,4 +195,13 @@ pub struct AutoSyncRule {
     pub interval_minutes: u64,
     pub enabled: bool,
     pub last_run_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../src/types/generated/")]
+pub struct SoundCloudAudioStream {
+    pub track_id: String,
+    pub mime_type: String,
+    pub is_mse_fmp4: bool,
+    pub segments_b64: Vec<String>,
 }

@@ -15,8 +15,8 @@
       {
         "label": "main",
         "title": "Dynamic Island Music",
-        "width": 560,
-        "height": 450,
+        "width": 580,
+        "height": 500,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,

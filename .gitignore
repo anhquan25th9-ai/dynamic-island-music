@@ -4,6 +4,9 @@ node_modules/
 # Frontend build output
 dist/
 
+# Local downloaded releases
+releases/
+
 # Rust / Tauri build artifacts
 src-tauri/target/
 src-tauri/gen/schemas/

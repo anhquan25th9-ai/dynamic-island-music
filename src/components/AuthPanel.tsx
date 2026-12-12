@@ -123,35 +123,27 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
             <span>SoundCloud</span>
           </div>
           {soundcloudConnected ? (
-            <button
-              onClick={() => handleLogout("soundcloud")}
-              disabled={busy !== null}
-              className="text-[10px] text-rose-400 hover:text-rose-300"
-            >
-              Disconnect
-            </button>
+            <span className="text-[10px] text-emerald-400">Ready</span>
           ) : (
             <span className="text-[10px] text-zinc-500">Auto or OAuth</span>
           )}
         </div>
-        {!soundcloudConnected && (
-          <div className="flex gap-1.5">
-            <input
-              type="password"
-              value={soundcloudToken}
-              onChange={(e) => setSoundcloudToken(e.target.value)}
-              placeholder="Optional OAuth token (blank = auto)"
-              className="flex-1 rounded-lg bg-zinc-900/90 border border-white/10 px-2 py-1 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-soundcloud/60"
-            />
-            <button
-              onClick={handleConnectSoundCloud}
-              disabled={busy !== null}
-              className="px-2.5 py-1 rounded-lg bg-soundcloud text-white font-semibold text-[11px] hover:brightness-110 transition disabled:opacity-40"
-            >
-              {busy === "soundcloud" ? "..." : "Connect"}
-            </button>
-          </div>
-        )}
+        <div className="flex gap-1.5">
+          <input
+            type="password"
+            value={soundcloudToken}
+            onChange={(e) => setSoundcloudToken(e.target.value)}
+            placeholder="Optional oauth_token (for personal playlists)"
+            className="flex-1 rounded-lg bg-zinc-900/90 border border-white/10 px-2 py-1 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-soundcloud/60"
+          />
+          <button
+            onClick={handleConnectSoundCloud}
+            disabled={busy !== null}
+            className="px-2.5 py-1 rounded-lg bg-soundcloud text-white font-semibold text-[11px] hover:brightness-110 transition disabled:opacity-40"
+          >
+            {busy === "soundcloud" ? "..." : "Save"}
+          </button>
+        </div>
       </div>
 
       {statusMsg && (

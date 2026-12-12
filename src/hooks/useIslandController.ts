@@ -8,16 +8,17 @@ import {
   type MusicSource,
   type PlayerState,
   type SyncProgressEvent,
+  type Track,
 } from "../types/ipc";
-
 import {
   ART_BLINDING,
   ART_LOFI,
   ART_MIDNIGHT,
   ART_NIGHTCALL,
 } from "../utils/demoArtwork";
+import { webAudioPlayer } from "../utils/webAudioPlayer";
 
-const DEMO_TRACKS: Record<MusicSource, PlayerState["track"][]> = {
+const DEMO_TRACKS: Record<MusicSource, Track[]> = {
   spotify: [
     {
       id: "sp-1",
@@ -74,22 +75,22 @@ const DEMO_TRACKS: Record<MusicSource, PlayerState["track"][]> = {
 
 const INITIAL_STATE: PlayerState = isTauriRuntime()
   ? {
-      active_source: "spotify",
+      active_source: "soundcloud",
       is_playing: false,
       is_liked: false,
       track: null,
       progress_ms: 0,
       volume_percent: 80,
       spotify_connected: false,
-      soundcloud_connected: false,
+      soundcloud_connected: true,
       error: null,
     }
   : {
-      active_source: "spotify",
+      active_source: "soundcloud",
       is_playing: true,
       is_liked: false,
-      track: DEMO_TRACKS.spotify[0],
-      progress_ms: 64_000,
+      track: DEMO_TRACKS.soundcloud[0],
+      progress_ms: 54_000,
       volume_percent: 82,
       spotify_connected: true,
       soundcloud_connected: true,
@@ -103,8 +104,12 @@ export function useIslandController() {
   );
   const [isHovered, setIsHovered] = useState(false);
   const [isPeeking, setIsPeeking] = useState(false);
+  const [isLoadingAudio, setIsLoadingAudio] = useState(false);
+
   const lastTrackIdRef = useRef<string | null>(null);
   const peekTimerRef = useRef<number | null>(null);
+  const activeSourceRef = useRef<MusicSource>(INITIAL_STATE.active_source);
+  activeSourceRef.current = playerState.active_source;
 
   const triggerTrackPeek = useCallback(() => {
     setIsPeeking(true);
@@ -115,6 +120,93 @@ export function useIslandController() {
       setIsPeeking(false);
     }, 3200);
   }, []);
+
+  const playSoundCloudNative = useCallback(
+    async (track: Track) => {
+      setIsLoadingAudio(true);
+      setPlayerState((p) => ({
+        ...p,
+        active_source: "soundcloud",
+        track,
+        progress_ms: 0,
+        is_playing: false,
+        is_liked: false,
+        error: null,
+      }));
+      triggerTrackPeek();
+
+      try {
+        await ipc.playSoundcloudTrack(track);
+        const stream = await ipc.fetchSoundcloudAudio(track.id);
+        await webAudioPlayer.loadAndPlay(stream);
+        setPlayerState((p) => ({
+          ...p,
+          is_playing: true,
+          error: null,
+        }));
+      } catch (err) {
+        setPlayerState((p) => ({
+          ...p,
+          is_playing: false,
+          error: String(err),
+        }));
+      } finally {
+        setIsLoadingAudio(false);
+      }
+    },
+    [triggerTrackPeek]
+  );
+
+  const stepSoundCloud = useCallback(
+    async (forward: boolean) => {
+      try {
+        const nextTrackItem = await ipc.stepSoundcloudQueue(forward);
+        if (nextTrackItem) {
+          await playSoundCloudNative(nextTrackItem);
+        }
+      } catch (err) {
+        setPlayerState((p) => ({ ...p, error: String(err) }));
+      }
+    },
+    [playSoundCloudNative]
+  );
+
+  // Wire WebView2 MSE audio element callbacks
+  useEffect(() => {
+    webAudioPlayer.setCallbacks({
+      onTimeUpdate: (posMs, durMs) => {
+        if (activeSourceRef.current !== "soundcloud") return;
+        setPlayerState((prev) => {
+          if (!prev.track) return prev;
+          const updatedTrack =
+            durMs && durMs > 0 && prev.track.duration_ms === 0
+              ? { ...prev.track, duration_ms: durMs }
+              : prev.track;
+          return { ...prev, track: updatedTrack, progress_ms: posMs };
+        });
+      },
+      onPlayingChange: (playing) => {
+        if (activeSourceRef.current !== "soundcloud") return;
+        setPlayerState((prev) =>
+          prev.is_playing === playing ? prev : { ...prev, is_playing: playing }
+        );
+      },
+      onEnded: () => {
+        if (activeSourceRef.current !== "soundcloud") return;
+        if (isTauriRuntime()) {
+          void stepSoundCloud(true);
+        }
+      },
+      onError: (msg) => {
+        if (activeSourceRef.current !== "soundcloud") return;
+        setPlayerState((prev) => ({
+          ...prev,
+          is_playing: false,
+          error: msg,
+        }));
+      },
+    });
+  }, [stepSoundCloud]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -130,7 +222,21 @@ export function useIslandController() {
     const unlistenPromises = [
       listen<PlayerState>("player_state_changed", (event) => {
         const next = event.payload;
-        setPlayerState(next);
+        setPlayerState((prev) => {
+          // Keep live WebView2 audio state when SoundCloud is actively playing
+          if (
+            next.active_source === "soundcloud" &&
+            prev.active_source === "soundcloud" &&
+            webAudioPlayer.hasAudioLoaded()
+          ) {
+            return {
+              ...prev,
+              spotify_connected: next.spotify_connected,
+              soundcloud_connected: next.soundcloud_connected,
+            };
+          }
+          return next;
+        });
         const nextId = next.track?.id ?? null;
         if (nextId && nextId !== lastTrackIdRef.current) {
           lastTrackIdRef.current = nextId;
@@ -143,6 +249,16 @@ export function useIslandController() {
       listen<boolean>("island_hover_changed", (event) => {
         setIsHovered(event.payload);
       }),
+      listen<string>("media_key_pressed", (event) => {
+        if (activeSourceRef.current !== "soundcloud") return;
+        if (event.payload === "play_pause") {
+          void webAudioPlayer.togglePlay().catch(() => {});
+        } else if (event.payload === "next") {
+          void stepSoundCloud(true);
+        } else if (event.payload === "prev") {
+          void stepSoundCloud(false);
+        }
+      }),
     ];
 
     return () => {
@@ -153,11 +269,12 @@ export function useIslandController() {
         window.clearTimeout(peekTimerRef.current);
       }
     };
-  }, [triggerTrackPeek]);
+  }, [triggerTrackPeek, stepSoundCloud]);
 
-  // Smooth 1s local progress interpolation while playing
+  // Smooth local progress interpolation for Spotify (or browser demo)
   useEffect(() => {
     if (!playerState.is_playing || !playerState.track) return;
+    if (isTauriRuntime() && playerState.active_source === "soundcloud") return;
     const timer = window.setInterval(() => {
       setPlayerState((prev) => {
         if (!prev.is_playing || !prev.track) return prev;
@@ -169,7 +286,11 @@ export function useIslandController() {
       });
     }, 500);
     return () => window.clearInterval(timer);
-  }, [playerState.is_playing, playerState.track?.id]);
+  }, [
+    playerState.is_playing,
+    playerState.track?.id,
+    playerState.active_source,
+  ]);
 
   const reportBounds = useCallback((bounds: IslandBounds) => {
     if (!isTauriRuntime()) return;
@@ -179,6 +300,15 @@ export function useIslandController() {
   const togglePlay = useCallback(async () => {
     if (!isTauriRuntime()) {
       setPlayerState((p) => ({ ...p, is_playing: !p.is_playing }));
+      return;
+    }
+    if (activeSourceRef.current === "soundcloud") {
+      try {
+        const playing = await webAudioPlayer.togglePlay();
+        setPlayerState((p) => ({ ...p, is_playing: playing, error: null }));
+      } catch (err) {
+        setPlayerState((p) => ({ ...p, error: String(err) }));
+      }
       return;
     }
     try {
@@ -200,13 +330,17 @@ export function useIslandController() {
       triggerTrackPeek();
       return;
     }
+    if (activeSourceRef.current === "soundcloud") {
+      await stepSoundCloud(true);
+      return;
+    }
     try {
       const next = await ipc.nextTrack();
       setPlayerState(next);
     } catch (err) {
       setPlayerState((p) => ({ ...p, error: String(err) }));
     }
-  }, [triggerTrackPeek]);
+  }, [triggerTrackPeek, stepSoundCloud]);
 
   const prevTrack = useCallback(async () => {
     if (!isTauriRuntime()) {
@@ -219,26 +353,46 @@ export function useIslandController() {
       triggerTrackPeek();
       return;
     }
+    if (activeSourceRef.current === "soundcloud") {
+      await stepSoundCloud(false);
+      return;
+    }
     try {
       const next = await ipc.prevTrack();
       setPlayerState(next);
     } catch (err) {
       setPlayerState((p) => ({ ...p, error: String(err) }));
     }
-  }, [triggerTrackPeek]);
+  }, [triggerTrackPeek, stepSoundCloud]);
 
   const seek = useCallback(async (positionMs: number) => {
     setPlayerState((p) => ({ ...p, progress_ms: positionMs }));
     if (!isTauriRuntime()) return;
-    const next = await ipc.seek(Math.round(positionMs));
-    setPlayerState(next);
+    if (activeSourceRef.current === "soundcloud") {
+      webAudioPlayer.seek(positionMs);
+      return;
+    }
+    try {
+      const next = await ipc.seek(Math.round(positionMs));
+      setPlayerState(next);
+    } catch (err) {
+      setPlayerState((p) => ({ ...p, error: String(err) }));
+    }
   }, []);
 
   const setVolume = useCallback(async (volumePercent: number) => {
     setPlayerState((p) => ({ ...p, volume_percent: volumePercent }));
     if (!isTauriRuntime()) return;
-    const next = await ipc.setVolume(Math.round(volumePercent));
-    setPlayerState(next);
+    if (activeSourceRef.current === "soundcloud") {
+      webAudioPlayer.setVolume(volumePercent);
+      return;
+    }
+    try {
+      const next = await ipc.setVolume(Math.round(volumePercent));
+      setPlayerState(next);
+    } catch {
+      // ignore volume error on unsupported Spotify devices
+    }
   }, []);
 
   const switchSource = useCallback(async (source: MusicSource) => {
@@ -252,9 +406,16 @@ export function useIslandController() {
       }));
       return;
     }
-    setPlayerState((p) => ({ ...p, active_source: source }));
-    const next = await ipc.switchSource(source);
-    setPlayerState(next);
+    if (source === "spotify") {
+      webAudioPlayer.pause();
+    }
+    setPlayerState((p) => ({ ...p, active_source: source, error: null }));
+    try {
+      const next = await ipc.switchSource(source);
+      setPlayerState(next);
+    } catch (err) {
+      setPlayerState((p) => ({ ...p, error: String(err) }));
+    }
   }, []);
 
   const applyAuthStatus = useCallback((status: AuthStatus) => {
@@ -270,12 +431,16 @@ export function useIslandController() {
       setPlayerState((p) => ({ ...p, is_liked: !p.is_liked }));
       return;
     }
-    const next = await ipc.toggleLike();
-    setPlayerState(next);
+    try {
+      const next = await ipc.toggleLike();
+      setPlayerState((p) => ({ ...p, is_liked: next.is_liked }));
+    } catch (err) {
+      setPlayerState((p) => ({ ...p, error: String(err) }));
+    }
   }, []);
 
   const playTrack = useCallback(
-    async (track: NonNullable<PlayerState["track"]>) => {
+    async (track: Track) => {
       if (!isTauriRuntime()) {
         const cover =
           track.cover_url ??
@@ -291,18 +456,33 @@ export function useIslandController() {
         triggerTrackPeek();
         return;
       }
+
+      if (track.source === "soundcloud") {
+        await playSoundCloudNative(track);
+        return;
+      }
+
+      // Spotify track: try Spotify Connect; if Spotify Free returns 403, Rust returns a matched SoundCloud track!
+      setIsLoadingAudio(true);
       try {
         const next = await ipc.playTrack(track);
-        setPlayerState(next);
+        if (next.active_source === "soundcloud" && next.track) {
+          await playSoundCloudNative(next.track);
+        } else {
+          webAudioPlayer.pause();
+          setPlayerState(next);
+        }
       } catch (err) {
         setPlayerState((p) => ({
           ...p,
           is_playing: false,
           error: String(err),
         }));
+      } finally {
+        setIsLoadingAudio(false);
       }
     },
-    [triggerTrackPeek]
+    [triggerTrackPeek, playSoundCloudNative]
   );
 
   const smartFallbackSwitch = useCallback(async () => {
@@ -320,19 +500,28 @@ export function useIslandController() {
       });
       return;
     }
+    setIsLoadingAudio(true);
     try {
       const next = await ipc.smartFallbackSwitch();
-      setPlayerState(next);
+      if (next.active_source === "soundcloud" && next.track) {
+        await playSoundCloudNative(next.track);
+      } else {
+        webAudioPlayer.pause();
+        setPlayerState(next);
+      }
     } catch (err) {
       setPlayerState((p) => ({ ...p, error: String(err) }));
+    } finally {
+      setIsLoadingAudio(false);
     }
-  }, []);
+  }, [playSoundCloudNative]);
 
   return {
     playerState,
     syncProgress,
     isHovered,
     isPeeking,
+    isLoadingAudio,
     setIsHovered,
     reportBounds,
     togglePlay,

@@ -1,4 +1,3 @@
-pub mod audio;
 pub mod auth;
 pub mod soundcloud;
 pub mod spotify;
