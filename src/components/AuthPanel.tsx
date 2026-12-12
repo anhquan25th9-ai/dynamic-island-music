@@ -251,7 +251,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
                 : "bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10"
           }`}
         >
-          <span>Xuyên chuột bấm tab sau (giữ Alt để chạm)</span>
+          <span>Xuyên chuột tab sau (Ctrl+Shift+G / giữ Alt)</span>
           <span className="font-mono font-semibold">
             {appearance.clickThrough ? "ON" : "OFF"}
           </span>

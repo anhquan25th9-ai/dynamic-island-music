@@ -1,9 +1,10 @@
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tracing::{info, warn};
 
 use crate::ipc::MusicSource;
 use crate::player::UnifiedPlayer;
+use crate::window::WindowHitState;
 
 /// Registers hardware media keys (Play/Pause, Next, Previous) globally so the
 /// Dynamic Island can control playback regardless of which window has focus.
@@ -52,5 +53,38 @@ pub fn register_media_shortcuts(app: &AppHandle) {
         } else {
             info!("Registered global media shortcut: {:?}", shortcut);
         }
+    }
+
+    // Global shortcut Ctrl+Shift+G to toggle Click-Through Mode anytime from any app
+    let toggle_ct = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyG);
+    let ct_handle = app.clone();
+    if let Err(err) = app.global_shortcut().on_shortcut(toggle_ct, move |_app, _s, event| {
+        if event.state != ShortcutState::Pressed {
+            return;
+        }
+        let hit = ct_handle.state::<WindowHitState>();
+        let next = hit
+            .click_through_mode
+            .lock()
+            .map(|mut g| {
+                *g = !*g;
+                *g
+            })
+            .unwrap_or(false);
+        if let Some(window) = ct_handle.get_webview_window("main") {
+            let _ = window.set_ignore_cursor_events(next);
+        }
+        if let Ok(mut g) = hit.is_ignoring.lock() {
+            *g = next;
+        }
+        if next {
+            let _ = ct_handle.emit("island_hover_changed", false);
+        }
+        let _ = ct_handle.emit("click_through_changed", next);
+        info!("Toggled click-through mode via Ctrl+Shift+G: {}", next);
+    }) {
+        warn!("Could not register Ctrl+Shift+G shortcut: {}", err);
+    } else {
+        info!("Registered global click-through shortcut: Ctrl+Shift+G");
     }
 }

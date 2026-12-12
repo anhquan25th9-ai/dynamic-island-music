@@ -155,10 +155,16 @@ pub fn spawn_cursor_hit_tester(app: AppHandle) {
                 && local_y >= (bounds.y - pad)
                 && local_y <= (bounds.y + bounds.height + pad);
 
-            // In Click-Through Mode, clicks pass straight through to tabs behind the pill
-            // unless the user holds Alt while hovering the pill to interact.
+            // In Click-Through Mode:
+            // - Require Alt ONLY to enter/unlock the pill so accidental clicks pass through to tabs behind it.
+            // - Once unlocked (`last_inside == true`), KEEP it interactive while the mouse stays over the pill
+            //   so the user can release Alt and click buttons freely! Re-locks automatically when mouse leaves.
             let inside = if click_through {
-                over_pill && is_alt_key_pressed()
+                if last_inside {
+                    over_pill
+                } else {
+                    over_pill && is_alt_key_pressed()
+                }
             } else {
                 over_pill
             };
