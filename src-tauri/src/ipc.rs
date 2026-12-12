@@ -172,6 +172,8 @@ pub struct LyricSearchCandidate {
     pub artist: String,
     pub duration_ms: u64,
     pub source_name: String,
+    #[serde(default)]
+    pub preview_lines: Vec<String>,
     pub lyrics: SyncedLyrics,
 }
 

@@ -472,6 +472,81 @@ impl SoundCloudProvider {
         )))
     }
 
+    /// Downloads the audio bytes (progressive MP3 or concatenated HLS fMP4/AAC) of a SoundCloud track
+    /// for Groq Whisper Large-v3-Turbo transcription (capped at 24 MB).
+    pub async fn download_audio_bytes(
+        &self,
+        track_id: &str,
+    ) -> Result<(Vec<u8>, String, String), ProviderError> {
+        let stream = self.fetch_audio_stream(track_id).await?;
+        const MAX_BYTES: usize = 24 * 1024 * 1024;
+
+        if !stream.is_hls {
+            let bytes = self.http.get(&stream.stream_url).send().await?.bytes().await?;
+            let data = if bytes.len() > MAX_BYTES {
+                bytes[..MAX_BYTES].to_vec()
+            } else {
+                bytes.to_vec()
+            };
+            return Ok((data, "audio.mp3".to_string(), "audio/mpeg".to_string()));
+        }
+
+        let m3u8_text = self.http.get(&stream.stream_url).send().await?.text().await?;
+        let map_re = Regex::new(r#"#EXT-X-MAP:URI="([^"]+)""#).expect("valid map regex");
+        let mut segment_urls: Vec<String> = Vec::new();
+        if let Some(caps) = map_re.captures(&m3u8_text) {
+            segment_urls.push(caps[1].to_string());
+        }
+        for line in m3u8_text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                segment_urls.push(trimmed.to_string());
+            }
+        }
+        if segment_urls.is_empty() {
+            return Err(ProviderError::Audio("Empty HLS playlist for Whisper".to_string()));
+        }
+
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(10));
+        let mut join_set = tokio::task::JoinSet::new();
+        for (idx, seg_url) in segment_urls.into_iter().enumerate() {
+            let client = self.http.clone();
+            let sem = Arc::clone(&semaphore);
+            join_set.spawn(async move {
+                let _permit = sem.acquire().await.ok()?;
+                let bytes = client.get(&seg_url).send().await.ok()?.bytes().await.ok()?;
+                Some((idx, bytes.to_vec()))
+            });
+        }
+
+        let mut ordered: Vec<(usize, Vec<u8>)> = Vec::new();
+        while let Some(res) = join_set.join_next().await {
+            if let Ok(Some(item)) = res {
+                ordered.push(item);
+            }
+        }
+        ordered.sort_by_key(|(idx, _)| *idx);
+
+        let mut combined = Vec::new();
+        for (_, chunk) in ordered {
+            if combined.len() + chunk.len() > MAX_BYTES {
+                break;
+            }
+            combined.extend_from_slice(&chunk);
+        }
+        if combined.is_empty() {
+            return Err(ProviderError::Audio("Failed to download SoundCloud audio for Whisper".to_string()));
+        }
+
+        let is_mp4 = stream.mime_type.contains("mp4");
+        let (filename, mime) = if is_mp4 {
+            ("audio.mp4".to_string(), "audio/mp4".to_string())
+        } else {
+            ("audio.mp3".to_string(), "audio/mpeg".to_string())
+        };
+        Ok((combined, filename, mime))
+    }
+
     pub async fn get_related_tracks(
         &self,
         track_id: &str,

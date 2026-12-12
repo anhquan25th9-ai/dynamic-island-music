@@ -7,12 +7,15 @@ use strsim::jaro_winkler;
 use tokio::sync::Mutex;
 
 use crate::ipc::{LyricLine, LyricSearchCandidate, SyncedLyrics};
+use crate::providers::auth::{delete_secret, load_secret, save_secret};
 use crate::sync::db::SyncDatabase;
 use crate::sync::matcher::{normalize_artist, normalize_title};
 
-const MIN_LYRIC_CONFIDENCE: f64 = 0.78;
-const MIN_TITLE_SIMILARITY: f64 = 0.72;
-const MAX_SYNCED_DURATION_DIFF_SEC: f64 = 14.0;
+const GROQ_KEYRING_ACCOUNT: &str = "groq_api_key";
+const MIN_LYRIC_CONFIDENCE: f64 = 0.84;
+const MIN_TITLE_SIMILARITY: f64 = 0.78;
+const MIN_ARTIST_SIMILARITY: f64 = 0.68;
+const MAX_SYNCED_DURATION_DIFF_SEC: f64 = 8.0;
 
 /// Multi-source synced lyrics client backed by SQLite custom lyrics/offsets,
 /// LRCLIB (https://lrclib.net), NetEase Cloud Music API, and plain-lyrics auto-timing fallback.
@@ -30,6 +33,118 @@ impl LyricsClient {
                 .expect("Failed to build lyrics HTTP client"),
             cache: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn save_groq_api_key(key: Option<String>) -> Result<bool, String> {
+        match key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
+            Some(k) => {
+                save_secret(GROQ_KEYRING_ACCOUNT, &k).map_err(|e| e.to_string())?;
+                Ok(true)
+            }
+            None => {
+                delete_secret(GROQ_KEYRING_ACCOUNT).map_err(|e| e.to_string())?;
+                Ok(false)
+            }
+        }
+    }
+
+    pub fn has_groq_api_key() -> bool {
+        load_secret(GROQ_KEYRING_ACCOUNT)
+            .map(|k| !k.trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Tier 1: Transcribes the actual playing audio using Groq Whisper Large-v3-Turbo
+    /// (~1.5s per track, accurate timestamps even for SoundCloud remixes/VN tracks/weird titles)
+    /// and caches the resulting SyncedLyrics permanently in SQLite.
+    pub async fn transcribe_audio_with_groq(
+        &self,
+        db: &SyncDatabase,
+        track_id: &str,
+        audio_bytes: Vec<u8>,
+        filename: String,
+        mime_type: String,
+    ) -> Result<SyncedLyrics, String> {
+        let api_key = load_secret(GROQ_KEYRING_ACCOUNT)
+            .filter(|k| !k.trim().is_empty())
+            .ok_or_else(|| {
+                "Chưa cài Groq API Key (vào ⚙️ Settings để dán key miễn phí từ console.groq.com)"
+                    .to_string()
+            })?;
+
+        let file_part = reqwest::multipart::Part::bytes(audio_bytes)
+            .file_name(filename)
+            .mime_str(&mime_type)
+            .map_err(|e| format!("Invalid audio mime: {}", e))?;
+
+        let form = reqwest::multipart::Form::new()
+            .part("file", file_part)
+            .text("model", "whisper-large-v3-turbo")
+            .text("response_format", "verbose_json")
+            .text("timestamp_granularities[]", "segment");
+
+        let resp = self
+            .http
+            .post("https://api.groq.com/openai/v1/audio/transcriptions")
+            .bearer_auth(api_key.trim())
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| format!("Groq Whisper request failed: {}", e))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!("Groq Whisper HTTP {}: {}", status, body));
+        }
+
+        let payload: GroqVerboseResponse = resp
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse Groq Whisper response: {}", e))?;
+
+        let lines: Vec<LyricLine> = payload
+            .segments
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|seg| {
+                let text = seg.text.trim().to_string();
+                if text.is_empty() {
+                    return None;
+                }
+                Some(LyricLine {
+                    time_ms: (seg.start.max(0.0) * 1000.0) as u64,
+                    text,
+                })
+            })
+            .collect();
+
+        let plain = if !lines.is_empty() {
+            Some(
+                lines
+                    .iter()
+                    .map(|l| l.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        } else {
+            payload.text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+        };
+
+        let result = SyncedLyrics {
+            track_key: format!("whisper::{}", track_id),
+            synced: !lines.is_empty(),
+            lines,
+            plain_lyrics: plain,
+            offset_ms: 0,
+            source_name: Some("Whisper AI".to_string()),
+        };
+
+        if result.synced || result.plain_lyrics.is_some() {
+            let _ = db.save_custom_lyrics(track_id, &result, 0);
+        }
+
+        Ok(result)
     }
 
     pub async fn fetch_lyrics(
@@ -327,11 +442,32 @@ impl LyricsClient {
                 }
             }
 
+            let preview_lines: Vec<String> = if !lyrics.lines.is_empty() {
+                lyrics
+                    .lines
+                    .iter()
+                    .take(2)
+                    .map(|l| l.text.clone())
+                    .collect()
+            } else {
+                lyrics
+                    .plain_lyrics
+                    .as_deref()
+                    .unwrap_or("")
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .take(2)
+                    .map(|l| l.to_string())
+                    .collect()
+            };
+
             results.push(LyricSearchCandidate {
                 title,
                 artist,
                 duration_ms,
                 source_name,
+                preview_lines,
                 lyrics,
             });
 
@@ -553,7 +689,7 @@ pub fn score_lyric_candidate(
         }
 
         let artist_sim = if p_artist.is_empty() || c_artist.is_empty() {
-            0.55
+            0.0
         } else {
             let p_folded = fold_diacritics(p_artist);
             let direct = similarity_with_diacritic_fold(p_artist, &c_artist);
@@ -566,6 +702,11 @@ pub fn score_lyric_candidate(
             };
             direct.max(contains_boost)
         };
+
+        // Tier 2 Zero-False-Positive gate: reject mismatches where artist doesn't match
+        if artist_sim < MIN_ARTIST_SIMILARITY {
+            continue;
+        }
 
         let synced_bonus = if has_synced { 0.05 } else { 0.0 };
         let total = (title_sim * 0.55) + (artist_sim * 0.30) + (dur_score * 0.15) + synced_bonus;
@@ -803,6 +944,18 @@ struct NetEaseLyricResponse {
 #[derive(Deserialize)]
 struct NetEaseLrcBody {
     lyric: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GroqVerboseResponse {
+    text: Option<String>,
+    segments: Option<Vec<GroqSegment>>,
+}
+
+#[derive(Deserialize)]
+struct GroqSegment {
+    start: f64,
+    text: String,
 }
 
 #[cfg(test)]

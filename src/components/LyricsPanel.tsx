@@ -7,6 +7,7 @@ import { SearchIcon } from "./Icons";
 interface LyricsPanelProps {
   lyrics: SyncedLyrics | null;
   loading: boolean;
+  transcribing?: boolean;
   activeIndex: number;
   accentRgb: string;
   offsetMs: number;
@@ -16,6 +17,7 @@ interface LyricsPanelProps {
   onAdjustOffset: (deltaMs: number) => void;
   onSearchManual: (query: string) => Promise<LyricSearchCandidate[]>;
   onApplyManualLyrics: (candidate: LyricSearchCandidate) => Promise<void>;
+  onTranscribeWhisper?: () => Promise<void>;
 }
 
 function formatOffsetLabel(offsetMs: number): string {
@@ -37,6 +39,7 @@ function formatSourceBadge(lyrics: SyncedLyrics | null): string {
   const raw = (lyrics.source_name ?? "").trim();
   if (!raw) return lyrics.synced ? "LRCLIB" : "Plain";
   const lower = raw.toLowerCase();
+  if (lower.includes("whisper")) return "Whisper AI";
   if (lower.includes("custom")) return "Custom";
   if (lower.includes("netease")) return "NetEase";
   if (lower.includes("auto")) return "Auto-Timed";
@@ -47,6 +50,7 @@ function formatSourceBadge(lyrics: SyncedLyrics | null): string {
 export const LyricsPanel: React.FC<LyricsPanelProps> = ({
   lyrics,
   loading,
+  transcribing = false,
   activeIndex,
   accentRgb,
   offsetMs,
@@ -56,6 +60,7 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
   onAdjustOffset,
   onSearchManual,
   onApplyManualLyrics,
+  onTranscribeWhisper,
 }) => {
   const activeRef = useRef<HTMLButtonElement | null>(null);
   const [showManualSearch, setShowManualSearch] = useState(false);
@@ -64,6 +69,7 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
   const [applyingIdx, setApplyingIdx] = useState<number | null>(null);
   const [candidates, setCandidates] = useState<LyricSearchCandidate[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [whisperError, setWhisperError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
 
   useEffect(() => {
@@ -77,9 +83,23 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
     setShowManualSearch(false);
     setCandidates([]);
     setSearchError(null);
+    setWhisperError(null);
     setHasSearched(false);
     setSearchQuery([trackTitle, trackArtist].filter(Boolean).join(" ").trim());
   }, [trackTitle, trackArtist]);
+
+  const handleWhisperClick = async () => {
+    if (!onTranscribeWhisper || transcribing) return;
+    setWhisperError(null);
+    setShowManualSearch(false);
+    try {
+      await onTranscribeWhisper();
+    } catch (err) {
+      setWhisperError(
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  };
 
   const handleToggleSearch = () => {
     setShowManualSearch((prev) => {
@@ -179,6 +199,22 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
             </motion.button>
           </div>
 
+          {onTranscribeWhisper && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: SCALE.press }}
+              transition={SPRING.press}
+              disabled={transcribing}
+              onClick={() => void handleWhisperClick()}
+              aria-label="AI Whisper transcribe lyrics"
+              title="Nghe trực tiếp bài hát bằng AI Whisper (cần Groq API Key miễn phí trong ⚙️)"
+              className="flex items-center gap-0.5 px-2 py-1 rounded-full border text-[9.5px] font-semibold transition-colors duration-150 bg-amber-500/15 text-amber-300 border-amber-400/30 hover:bg-amber-500/25 disabled:opacity-50"
+            >
+              <span>✨</span>
+              <span>{transcribing ? "AI..." : "AI"}</span>
+            </motion.button>
+          )}
+
           <motion.button
             type="button"
             whileTap={{ scale: SCALE.press }}
@@ -197,6 +233,12 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
           </motion.button>
         </div>
       </div>
+
+      {whisperError && (
+        <p className="text-[10px] text-amber-300/95 bg-amber-500/10 border border-amber-400/20 rounded-lg px-2 py-1 mb-1.5 shrink-0">
+          {whisperError}
+        </p>
+      )}
 
       {/* Body: Manual Search Picker OR Apple Music Synced Lyrics */}
       <div className="flex-1 min-h-0 overflow-y-auto pr-1">
@@ -267,6 +309,18 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
                         <p className="truncate text-[10px] text-zinc-400">
                           {cand.artist} • {formatDuration(cand.duration_ms)}
                         </p>
+                        {cand.preview_lines && cand.preview_lines.length > 0 && (
+                          <div className="mt-0.5 space-y-0.5">
+                            {cand.preview_lines.slice(0, 2).map((line, lIdx) => (
+                              <p
+                                key={lIdx}
+                                className="truncate text-[9.5px] italic text-zinc-400/85"
+                              >
+                                “{line}”
+                              </p>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <span className="px-1.5 py-0.5 rounded bg-white/10 text-[9px] text-zinc-300 font-medium">
@@ -309,9 +363,11 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
               }}
               transition={TRANSITION.fade}
             >
-              {loading ? (
-                <p className="text-xs text-zinc-500 text-center py-8">
-                  Fetching synced lyrics...
+              {loading || transcribing ? (
+                <p className="text-xs text-zinc-400 text-center py-8">
+                  {transcribing
+                    ? "✨ Groq Whisper AI đang nghe & tách lời bài hát (~2s)..."
+                    : "Fetching synced lyrics..."}
                 </p>
               ) : lyrics?.synced && lyrics.lines.length > 0 ? (
                 <div className="space-y-1.5 pb-8">
@@ -358,17 +414,28 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
                   {lyrics.plain_lyrics}
                 </p>
               ) : (
-                <div className="text-center py-7 space-y-2">
+                <div className="text-center py-6 space-y-2">
                   <p className="text-xs text-zinc-500">
-                    No synced lyrics available for this track.
+                    Chưa có lời khớp chuẩn cho bài này.
                   </p>
-                  <button
-                    type="button"
-                    onClick={handleToggleSearch}
-                    className="text-[10.5px] font-medium underline underline-offset-2 text-zinc-300 hover:text-white transition-colors"
-                  >
-                    Search lyrics manually
-                  </button>
+                  <div className="flex items-center justify-center gap-3">
+                    {onTranscribeWhisper && (
+                      <button
+                        type="button"
+                        onClick={() => void handleWhisperClick()}
+                        className="text-[10.5px] font-semibold px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-300 hover:bg-amber-500/25 transition-colors"
+                      >
+                        ✨ Tạo lời bằng AI Whisper
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleToggleSearch}
+                      className="text-[10.5px] font-medium underline underline-offset-2 text-zinc-300 hover:text-white transition-colors"
+                    >
+                      Tìm thủ công
+                    </button>
+                  </div>
                 </div>
               )}
             </motion.div>

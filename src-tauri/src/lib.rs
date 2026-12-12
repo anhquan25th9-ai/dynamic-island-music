@@ -203,14 +203,62 @@ async fn get_sync_mappings(
 async fn get_lyrics(
     engine: tauri::State<'_, SyncEngine>,
     lyrics: tauri::State<'_, LyricsClient>,
+    player: tauri::State<'_, UnifiedPlayer>,
     track_id: Option<String>,
     title: String,
     artist: String,
     duration_ms: u64,
 ) -> Result<SyncedLyrics, String> {
-    lyrics
+    let result = lyrics
         .fetch_lyrics(&engine.db, track_id.as_deref(), &title, &artist, duration_ms)
+        .await?;
+
+    // Tier 1 Automatic Groq Whisper fallback:
+    // If strict Tier 2 LRCLIB+NetEase found no high-confidence synced lyrics AND Groq API key is set,
+    // download the actual SoundCloud audio and transcribe exact timestamps with Whisper Large-v3-Turbo!
+    if !result.synced && LyricsClient::has_groq_api_key() {
+        if let Some(tid) = track_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Ok((bytes, filename, mime)) = player.soundcloud.download_audio_bytes(tid).await {
+                if let Ok(whisper_res) = lyrics
+                    .transcribe_audio_with_groq(&engine.db, tid, bytes, filename, mime)
+                    .await
+                {
+                    if whisper_res.synced || whisper_res.plain_lyrics.is_some() {
+                        return Ok(whisper_res);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+async fn transcribe_lyrics_whisper(
+    engine: tauri::State<'_, SyncEngine>,
+    lyrics: tauri::State<'_, LyricsClient>,
+    player: tauri::State<'_, UnifiedPlayer>,
+    track_id: String,
+) -> Result<SyncedLyrics, String> {
+    let (bytes, filename, mime) = player
+        .soundcloud
+        .download_audio_bytes(&track_id)
         .await
+        .map_err(|e| format!("Không tải được audio SoundCloud: {}", e))?;
+    lyrics
+        .transcribe_audio_with_groq(&engine.db, &track_id, bytes, filename, mime)
+        .await
+}
+
+#[tauri::command]
+async fn save_groq_api_key(api_key: Option<String>) -> Result<bool, String> {
+    LyricsClient::save_groq_api_key(api_key)
+}
+
+#[tauri::command]
+async fn has_groq_api_key() -> Result<bool, String> {
+    Ok(LyricsClient::has_groq_api_key())
 }
 
 #[tauri::command]
@@ -579,6 +627,9 @@ pub fn run() {
             start_sync,
             get_sync_mappings,
             get_lyrics,
+            transcribe_lyrics_whisper,
+            save_groq_api_key,
+            has_groq_api_key,
             search_lyrics_manual,
             save_custom_lyrics,
             save_lyric_offset,

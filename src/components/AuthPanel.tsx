@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import {
   ipc,
@@ -50,8 +50,40 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
 }) => {
   const [spotifyClientId, setSpotifyClientId] = useState("");
   const [soundcloudToken, setSoundcloudToken] = useState("");
-  const [busy, setBusy] = useState<"spotify" | "soundcloud" | null>(null);
+  const [groqApiKey, setGroqApiKey] = useState("");
+  const [hasGroqKey, setHasGroqKey] = useState(false);
+  const [busy, setBusy] = useState<"spotify" | "soundcloud" | "groq" | null>(
+    null
+  );
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void ipc
+      .hasGroqApiKey()
+      .then((ok) => setHasGroqKey(ok))
+      .catch(() => {});
+  }, []);
+
+  const handleSaveGroqKey = async (clear = false) => {
+    if (!isTauriRuntime()) return;
+    setBusy("groq");
+    try {
+      const value = clear ? "" : groqApiKey.trim();
+      const saved = await ipc.saveGroqApiKey(value);
+      setHasGroqKey(saved);
+      if (saved) setGroqApiKey("");
+      setStatusMsg(
+        saved
+          ? "Đã lưu Groq Whisper API key vào OS keyring."
+          : "Đã xóa Groq API key."
+      );
+    } catch (err) {
+      setStatusMsg(String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const isFrosted = appearance.theme === "frosted";
   const cardCls = isFrosted
@@ -256,6 +288,56 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
             {appearance.clickThrough ? "ON" : "OFF"}
           </span>
         </motion.button>
+      </div>
+
+      {/* Groq Whisper AI Lyrics (Free) */}
+      <div className={cardCls}>
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 font-medium text-[11px]">
+            <span>✨</span>
+            <span>Groq Whisper AI Lyrics</span>
+          </div>
+          {hasGroqKey ? (
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] text-emerald-500 font-medium">
+                Ready
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleSaveGroqKey(true)}
+                disabled={busy !== null}
+                className="text-[10px] text-rose-400 hover:text-rose-300"
+              >
+                Clear
+              </button>
+            </div>
+          ) : (
+            <span className={`text-[10px] ${mutedTextCls}`}>
+              Free • console.groq.com
+            </span>
+          )}
+        </div>
+        <div className="flex gap-1.5">
+          <input
+            type="password"
+            value={groqApiKey}
+            onChange={(e) => setGroqApiKey(e.target.value)}
+            placeholder={
+              hasGroqKey
+                ? "Đã lưu key (nhập key mới để đổi)"
+                : "Dán Groq API key (gsk_...)"
+            }
+            className={inputCls}
+          />
+          <button
+            type="button"
+            onClick={() => void handleSaveGroqKey(false)}
+            disabled={busy !== null || !groqApiKey.trim()}
+            className="px-2.5 py-1 rounded-lg bg-amber-400 text-black font-semibold text-[11px] hover:brightness-110 transition disabled:opacity-40"
+          >
+            {busy === "groq" ? "..." : "Save"}
+          </button>
+        </div>
       </div>
 
       {/* Spotify PKCE */}

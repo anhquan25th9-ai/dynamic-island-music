@@ -114,6 +114,7 @@ export interface LyricSearchCandidate {
   artist: string;
   duration_ms: number;
   source_name: string;
+  preview_lines?: string[];
   lyrics: SyncedLyrics;
 }
 
@@ -205,6 +206,11 @@ export const ipc = {
     artist: string,
     durationMs: number
   ) => invoke<SyncedLyrics>("get_lyrics", { trackId, title, artist, durationMs }),
+  transcribeLyricsWhisper: (trackId: string) =>
+    invoke<SyncedLyrics>("transcribe_lyrics_whisper", { trackId }),
+  saveGroqApiKey: (apiKey: string | null) =>
+    invoke<boolean>("save_groq_api_key", { apiKey }),
+  hasGroqApiKey: () => invoke<boolean>("has_groq_api_key"),
   searchLyricsManual: (query: string) =>
     invoke<LyricSearchCandidate[]>("search_lyrics_manual", { query }),
   saveCustomLyrics: (

@@ -198,6 +198,7 @@ export const DynamicIsland: React.FC = () => {
   const {
     lyrics,
     loading: lyricsLoading,
+    transcribing: lyricsTranscribing,
     activeIndex,
     activeLine,
     lineProgress,
@@ -205,6 +206,7 @@ export const DynamicIsland: React.FC = () => {
     adjustOffset,
     searchManual,
     applyManualLyrics,
+    transcribeWithWhisper,
   } = useLiveLyrics(track, playerState.progress_ms);
   const showInlineLyric = Boolean(activeLine && playerState.is_playing);
   const showInlineMeta = Boolean(!showInlineLyric && playerState.is_playing && track);
@@ -297,6 +299,18 @@ export const DynamicIsland: React.FC = () => {
         setShowVolume(false);
         setIsHovered(false);
         setForceCollapsed(true);
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "[") {
+        e.preventDefault();
+        adjustOffset(-250);
+        flashWheelBadge("Lyrics -0.25s");
+      } else if (e.key === "]") {
+        e.preventDefault();
+        adjustOffset(250);
+        flashWheelBadge("Lyrics +0.25s");
       }
     };
     window.addEventListener("pointerdown", handlePointerDown);
@@ -305,7 +319,7 @@ export const DynamicIsland: React.FC = () => {
       window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [setIsHovered]);
+  }, [setIsHovered, adjustOffset]);
 
   useEffect(() => {
     let active = true;
@@ -1069,6 +1083,7 @@ export const DynamicIsland: React.FC = () => {
                     <LyricsPanel
                       lyrics={lyrics}
                       loading={lyricsLoading}
+                      transcribing={lyricsTranscribing}
                       activeIndex={activeIndex}
                       accentRgb={accentRgb}
                       offsetMs={offsetMs}
@@ -1078,6 +1093,7 @@ export const DynamicIsland: React.FC = () => {
                       onAdjustOffset={adjustOffset}
                       onSearchManual={searchManual}
                       onApplyManualLyrics={applyManualLyrics}
+                      onTranscribeWhisper={transcribeWithWhisper}
                     />
                   </motion.div>
                 )}

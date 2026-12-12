@@ -46,6 +46,7 @@ const DEMO_LYRICS: Record<string, SyncedLyrics> = {
 export interface LiveLyricsResult {
   lyrics: SyncedLyrics | null;
   loading: boolean;
+  transcribing: boolean;
   activeIndex: number;
   activeLine: LyricLine | null;
   nextLine: LyricLine | null;
@@ -54,6 +55,7 @@ export interface LiveLyricsResult {
   adjustOffset: (deltaMs: number) => void;
   searchManual: (query: string) => Promise<LyricSearchCandidate[]>;
   applyManualLyrics: (candidate: LyricSearchCandidate) => Promise<void>;
+  transcribeWithWhisper: () => Promise<void>;
 }
 
 export function useLiveLyrics(
@@ -62,6 +64,7 @@ export function useLiveLyrics(
 ): LiveLyricsResult {
   const [lyrics, setLyrics] = useState<SyncedLyrics | null>(null);
   const [loading, setLoading] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [offsetMs, setOffsetMs] = useState(0);
 
   useEffect(() => {
@@ -204,9 +207,25 @@ export function useLiveLyrics(
     [trackId]
   );
 
+  const transcribeWithWhisper = useCallback(async (): Promise<void> => {
+    if (!trackId) return;
+    if (!isTauriRuntime()) {
+      throw new Error("Groq Whisper AI chỉ chạy trong bản desktop .exe");
+    }
+    setTranscribing(true);
+    try {
+      const res = await ipc.transcribeLyricsWhisper(trackId);
+      setLyrics(res);
+      setOffsetMs(res.offset_ms ?? 0);
+    } finally {
+      setTranscribing(false);
+    }
+  }, [trackId]);
+
   return {
     lyrics,
     loading,
+    transcribing,
     activeIndex,
     activeLine,
     nextLine,
@@ -215,5 +234,6 @@ export function useLiveLyrics(
     adjustOffset,
     searchManual,
     applyManualLyrics,
+    transcribeWithWhisper,
   };
 }
