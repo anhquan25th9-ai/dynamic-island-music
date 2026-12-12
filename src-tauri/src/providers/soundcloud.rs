@@ -32,6 +32,10 @@ impl SoundCloudProvider {
         Self {
             http: Client::builder()
                 .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .http1_only()
+                .pool_max_idle_per_host(0)
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(30))
                 .build()
                 .expect("Failed to build SoundCloud HTTP client"),
             client_id: Arc::new(Mutex::new(cached_client_id)),

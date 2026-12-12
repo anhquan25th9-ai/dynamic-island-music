@@ -29,6 +29,10 @@ impl SpotifyProvider {
         Self {
             http: Client::builder()
                 .user_agent("DynamicIslandMusic/0.1.0")
+                .http1_only()
+                .pool_max_idle_per_host(0)
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(25))
                 .build()
                 .expect("Failed to build reqwest client"),
             token: Arc::new(Mutex::new(cached)),

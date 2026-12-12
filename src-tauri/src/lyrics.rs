@@ -29,6 +29,10 @@ impl LyricsClient {
         Self {
             http: Client::builder()
                 .user_agent("DynamicIslandMusic/2.0.0 (https://github.com/dynamic-island-music)")
+                .http1_only()
+                .pool_max_idle_per_host(0)
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(45))
                 .build()
                 .expect("Failed to build lyrics HTTP client"),
             cache: Arc::new(Mutex::new(HashMap::new())),
