@@ -254,9 +254,7 @@ export function useIslandController() {
           const updatedTrack = shouldUpdateDuration
             ? { ...prev.track, duration_ms: durMs }
             : prev.track;
-          playTrackRef.current = playTrack;
-
-  return { ...prev, track: updatedTrack, progress_ms: posMs };
+          return { ...prev, track: updatedTrack, progress_ms: posMs };
         });
       },
       onPlayingChange: (playing) => {
@@ -328,9 +326,7 @@ export function useIslandController() {
             prev.active_source === "soundcloud" &&
             (webAudioPlayer.hasAudioLoaded() || isLoadingAudioRef.current)
           ) {
-            playTrackRef.current = playTrack;
-
-  return {
+            return {
               ...prev,
               spotify_connected: next.spotify_connected,
               soundcloud_connected: next.soundcloud_connected,
@@ -415,9 +411,7 @@ export function useIslandController() {
           prev.progress_ms + 500,
           prev.track.duration_ms
         );
-        playTrackRef.current = playTrack;
-
-  return { ...prev, progress_ms: nextMs };
+        return { ...prev, progress_ms: nextMs };
       });
     }, 500);
     return () => window.clearInterval(timer);
@@ -474,9 +468,7 @@ export function useIslandController() {
         const list = DEMO_TRACKS[p.active_source];
         const idx = list.findIndex((t) => t?.id === p.track?.id);
         const nextItem = list[(idx + 1) % list.length];
-        playTrackRef.current = playTrack;
-
-  return { ...p, track: nextItem, progress_ms: 0, is_playing: true };
+        return { ...p, track: nextItem, progress_ms: 0, is_playing: true };
       });
       triggerTrackPeek();
       return;
@@ -499,9 +491,7 @@ export function useIslandController() {
         const list = DEMO_TRACKS[p.active_source];
         const idx = list.findIndex((t) => t?.id === p.track?.id);
         const prevItem = list[(idx - 1 + list.length) % list.length];
-        playTrackRef.current = playTrack;
-
-  return { ...p, track: prevItem, progress_ms: 0, is_playing: true };
+        return { ...p, track: prevItem, progress_ms: 0, is_playing: true };
       });
       triggerTrackPeek();
       return;
@@ -688,9 +678,7 @@ export function useIslandController() {
       setPlayerState((p) => {
         const nextSource: MusicSource =
           p.active_source === "spotify" ? "soundcloud" : "spotify";
-        playTrackRef.current = playTrack;
-
-  return {
+        return {
           ...p,
           active_source: nextSource,
           track: DEMO_TRACKS[nextSource][0],
