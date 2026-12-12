@@ -33,26 +33,66 @@ impl StoredToken {
     }
 }
 
+fn secrets_file_path() -> std::path::PathBuf {
+    let mut dir = dirs::data_local_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+    dir.push("DynamicIslandMusic");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("secrets.json")
+}
+
+fn read_secrets_map() -> std::collections::HashMap<String, String> {
+    let path = secrets_file_path();
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_secrets_map(map: &std::collections::HashMap<String, String>) -> Result<(), ProviderError> {
+    let path = secrets_file_path();
+    let json = serde_json::to_string_pretty(map)
+        .map_err(|e| ProviderError::Auth(format!("Secrets serialize failed: {}", e)))?;
+    std::fs::write(&path, json)
+        .map_err(|e| ProviderError::Auth(format!("Secrets file write failed: {}", e)))
+}
+
 pub fn save_secret(account: &str, value: &str) -> Result<(), ProviderError> {
-    let entry = Entry::new(SERVICE_NAME, account)
-        .map_err(|e| ProviderError::Auth(format!("Keyring init failed: {}", e)))?;
-    entry
-        .set_password(value)
-        .map_err(|e| ProviderError::Auth(format!("Keyring save failed: {}", e)))
+    // Save to OS keyring (best-effort) AND local app-data secrets.json so it never silently fails
+    let keyring_ok = Entry::new(SERVICE_NAME, account)
+        .and_then(|e| e.set_password(value))
+        .is_ok();
+    let mut map = read_secrets_map();
+    map.insert(account.to_string(), value.to_string());
+    let file_res = write_secrets_map(&map);
+    if keyring_ok || file_res.is_ok() {
+        Ok(())
+    } else {
+        file_res
+    }
 }
 
 pub fn load_secret(account: &str) -> Option<String> {
-    let entry = Entry::new(SERVICE_NAME, account).ok()?;
-    entry.get_password().ok()
+    if let Ok(entry) = Entry::new(SERVICE_NAME, account) {
+        if let Ok(val) = entry.get_password() {
+            if !val.trim().is_empty() {
+                return Some(val);
+            }
+        }
+    }
+    read_secrets_map()
+        .get(account)
+        .cloned()
+        .filter(|v| !v.trim().is_empty())
 }
 
 pub fn delete_secret(account: &str) -> Result<(), ProviderError> {
-    let entry = Entry::new(SERVICE_NAME, account)
-        .map_err(|e| ProviderError::Auth(format!("Keyring init failed: {}", e)))?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(ProviderError::Auth(format!("Keyring delete failed: {}", e))),
+    if let Ok(entry) = Entry::new(SERVICE_NAME, account) {
+        let _ = entry.delete_credential();
     }
+    let mut map = read_secrets_map();
+    map.remove(account);
+    let _ = write_secrets_map(&map);
+    Ok(())
 }
 
 pub fn save_token(account: &str, token: &StoredToken) -> Result<(), ProviderError> {
