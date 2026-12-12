@@ -353,6 +353,30 @@ export function useIslandController() {
     };
   }, [triggerTrackPeek, stepSoundCloud, playSoundCloudNative]);
 
+  // High-precision 60ms audio clock polling for SoundCloud (avoids 250-300ms HTML5 timeupdate lag)
+  useEffect(() => {
+    if (
+      !isTauriRuntime() ||
+      !playerState.is_playing ||
+      playerState.active_source !== "soundcloud" ||
+      !playerState.track
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (!webAudioPlayer.hasAudioLoaded()) return;
+      const posMs = webAudioPlayer.getCurrentTimeMs();
+      setPlayerState((prev) =>
+        prev.progress_ms === posMs ? prev : { ...prev, progress_ms: posMs }
+      );
+    }, 60);
+    return () => window.clearInterval(timer);
+  }, [
+    playerState.is_playing,
+    playerState.active_source,
+    playerState.track?.id,
+  ]);
+
   // Smooth local progress interpolation for Spotify (or browser demo)
   useEffect(() => {
     if (!playerState.is_playing || !playerState.track) return;

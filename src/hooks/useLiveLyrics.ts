@@ -49,6 +49,7 @@ export interface LiveLyricsResult {
   activeIndex: number;
   activeLine: LyricLine | null;
   nextLine: LyricLine | null;
+  lineProgress: number;
   offsetMs: number;
   adjustOffset: (deltaMs: number) => void;
   searchManual: (query: string) => Promise<LyricSearchCandidate[]>;
@@ -138,6 +139,19 @@ export function useLiveLyrics(
       ? lyrics.lines[activeIndex + 1]
       : null;
 
+  const lineProgress = useMemo(() => {
+    if (!activeLine) return 0;
+    const effectiveMs = Math.max(0, progressMs + offsetMs);
+    const startMs = activeLine.time_ms;
+    const fallbackEnd =
+      track?.duration_ms && track.duration_ms > startMs
+        ? track.duration_ms
+        : startMs + 4000;
+    const endMs = nextLine ? nextLine.time_ms : fallbackEnd;
+    const span = Math.max(250, endMs - startMs);
+    return Math.min(1, Math.max(0, (effectiveMs - startMs) / span));
+  }, [activeLine, nextLine, progressMs, offsetMs, track?.duration_ms]);
+
   const trackId = track?.id ?? null;
 
   const adjustOffset = useCallback(
@@ -196,6 +210,7 @@ export function useLiveLyrics(
     activeIndex,
     activeLine,
     nextLine,
+    lineProgress,
     offsetMs,
     adjustOffset,
     searchManual,

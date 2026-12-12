@@ -15,7 +15,6 @@ import {
   MusicNoteIcon,
   NextIcon,
   PauseIcon,
-  PinIcon,
   PlayIcon,
   PrevIcon,
   QueueIcon,
@@ -137,13 +136,6 @@ export const DynamicIsland: React.FC = () => {
       }
     }
   );
-  const [pinnedLyrics, setPinnedLyrics] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("island_pinned_lyrics") === "true";
-    } catch {
-      return false;
-    }
-  });
   const [appearance, setAppearance] = useState<IslandAppearance>(loadAppearance);
   const [wheelBadge, setWheelBadge] = useState<string | null>(null);
   const wheelTimerRef = useRef<number | null>(null);
@@ -190,7 +182,7 @@ export const DynamicIsland: React.FC = () => {
     loading: lyricsLoading,
     activeIndex,
     activeLine,
-    nextLine,
+    lineProgress,
     offsetMs,
     adjustOffset,
     searchManual,
@@ -198,21 +190,6 @@ export const DynamicIsland: React.FC = () => {
   } = useLiveLyrics(track, playerState.progress_ms);
   const showInlineLyric = Boolean(activeLine && playerState.is_playing);
   const showInlineMeta = Boolean(!showInlineLyric && playerState.is_playing && track);
-  const showPinnedBar = Boolean(
-    pinnedLyrics && playerState.is_playing && activeLine && drawer === "none"
-  );
-
-  const togglePinnedLyrics = () => {
-    setPinnedLyrics((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem("island_pinned_lyrics", String(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      return next;
-    });
-  };
 
   useEffect(() => {
     return () => {
@@ -430,7 +407,23 @@ export const DynamicIsland: React.FC = () => {
   const primaryTextCls = isFrosted ? "text-zinc-900" : "text-white";
   const secondaryTextCls = isFrosted ? "text-zinc-600" : "text-zinc-400";
   const subtleDividerCls = isFrosted ? "bg-black/15" : "bg-white/15";
-  const beatGlowTextShadow = `0 0 calc(8px + 14px * var(--lyric-glow, 0.4)) rgba(${accentRgb}, calc(0.45 + 0.5 * var(--lyric-glow, 0.4))), 0 0 calc(2px + 6px * var(--lyric-glow, 0.4)) rgba(255, 255, 255, calc(0.12 + 0.32 * var(--lyric-glow, 0.4)))`;
+  const karaokePct = Math.round(Math.min(1, Math.max(0, lineProgress)) * 100);
+  const karaokeTailPct = Math.min(100, karaokePct + 6);
+  const karaokeLyricStyle: React.CSSProperties = isFrosted
+    ? {
+        backgroundImage: `linear-gradient(90deg, #09090b 0%, rgb(${accentRgb}) ${karaokePct}%, rgba(9, 9, 11, 0.38) ${karaokeTailPct}%)`,
+        WebkitBackgroundClip: "text",
+        backgroundClip: "text",
+        WebkitTextFillColor: "transparent",
+        filter: `drop-shadow(0 0 calc(4px + 10px * var(--lyric-glow, 0.4)) rgba(${accentRgb}, calc(0.35 + 0.45 * var(--lyric-glow, 0.4))))`,
+      }
+    : {
+        backgroundImage: `linear-gradient(90deg, #ffffff 0%, rgb(${accentRgb}) ${karaokePct}%, rgba(255, 255, 255, 0.42) ${karaokeTailPct}%)`,
+        WebkitBackgroundClip: "text",
+        backgroundClip: "text",
+        WebkitTextFillColor: "transparent",
+        filter: `drop-shadow(0 0 calc(5px + 12px * var(--lyric-glow, 0.4)) rgba(${accentRgb}, calc(0.45 + 0.5 * var(--lyric-glow, 0.4))))`,
+      };
 
   return (
     <div
@@ -572,39 +565,18 @@ export const DynamicIsland: React.FC = () => {
                         title={activeLine.text}
                       >
                         {activeLine.text.length > 34 ? (
-                          <div className="flex whitespace-nowrap animate-marquee text-[11px] font-medium tracking-[-0.005em]">
-                            <span
-                              className="pr-8"
-                              style={{
-                                color: isFrosted
-                                  ? `rgb(${accentRgb})`
-                                  : `rgba(${accentRgb}, 0.98)`,
-                                textShadow: beatGlowTextShadow,
-                              }}
-                            >
+                          <div className="flex whitespace-nowrap animate-marquee text-[11px] font-semibold tracking-[-0.005em]">
+                            <span className="pr-8" style={karaokeLyricStyle}>
                               {activeLine.text}
                             </span>
-                            <span
-                              className="pr-8"
-                              style={{
-                                color: isFrosted
-                                  ? `rgb(${accentRgb})`
-                                  : `rgba(${accentRgb}, 0.98)`,
-                                textShadow: beatGlowTextShadow,
-                              }}
-                            >
+                            <span className="pr-8" style={karaokeLyricStyle}>
                               {activeLine.text}
                             </span>
                           </div>
                         ) : (
                           <p
-                            className="truncate text-[11px] font-medium tracking-[-0.005em]"
-                            style={{
-                              color: isFrosted
-                                ? `rgb(${accentRgb})`
-                                : `rgba(${accentRgb}, 0.98)`,
-                              textShadow: beatGlowTextShadow,
-                            }}
+                            className="truncate text-[11px] font-semibold tracking-[-0.005em]"
+                            style={karaokeLyricStyle}
                           >
                             {activeLine.text}
                           </p>
@@ -770,8 +742,8 @@ export const DynamicIsland: React.FC = () => {
                             transition: TRANSITION.swap,
                           }}
                           transition={TRANSITION.swap}
-                          className="truncate text-[11px] font-medium"
-                          style={{ color: `rgba(${accentRgb}, 0.95)` }}
+                          className="truncate text-[11px] font-semibold"
+                          style={karaokeLyricStyle}
                         >
                           ♪ {activeLine.text}
                         </motion.p>
@@ -864,42 +836,6 @@ export const DynamicIsland: React.FC = () => {
                     className="p-1.5 rounded-full text-zinc-400 hover:text-amber-300 hover:bg-white/10 transition-colors duration-150"
                   >
                     <SparklesIcon className="w-3.5 h-3.5" />
-                  </motion.button>
-
-                  <motion.button
-                    whileTap={{ scale: SCALE.press }}
-                    transition={SPRING.press}
-                    onClick={togglePinnedLyrics}
-                    aria-label={
-                      pinnedLyrics
-                        ? "Unpin Floating Mini-Lyrics"
-                        : "Pin Floating Mini-Lyrics"
-                    }
-                    title={
-                      pinnedLyrics
-                        ? "Unpin Floating Mini-Lyrics"
-                        : "Pin Floating Mini-Lyrics"
-                    }
-                    className={`p-1.5 rounded-full transition-colors duration-150 ${
-                      pinnedLyrics
-                        ? "bg-white/15"
-                        : "text-zinc-400 hover:text-white hover:bg-white/10"
-                    }`}
-                    style={
-                      pinnedLyrics
-                        ? { color: `rgb(${accentRgb})` }
-                        : undefined
-                    }
-                  >
-                    <motion.span
-                      key={pinnedLyrics ? "pinned" : "unpinned"}
-                      initial={{ scale: 0.75 }}
-                      animate={{ scale: 1 }}
-                      transition={SPRING.checkPop}
-                      className="block"
-                    >
-                      <PinIcon className="w-3.5 h-3.5" filled={pinnedLyrics} />
-                    </motion.span>
                   </motion.button>
 
                   <motion.button
@@ -1224,66 +1160,6 @@ export const DynamicIsland: React.FC = () => {
           )}
         </AnimatePresence>
       </motion.div>
-
-      {/* Pinned Click-Through Floating Mini-Lyrics Bar (outside pillRef so always click-through) */}
-      <AnimatePresence>
-        {showPinnedBar && activeLine && (
-          <motion.div
-            key="pinned-mini-lyrics"
-            initial={{ opacity: 0, y: -6, scale: 0.96, filter: BLUR.panel }}
-            animate={{ opacity: 1, y: 0, scale: 1, filter: BLUR.none }}
-            exit={{
-              opacity: 0,
-              y: -6,
-              scale: 0.96,
-              filter: BLUR.panel,
-              transition: TRANSITION.panelOut,
-            }}
-            transition={TRANSITION.panelIn}
-            style={{
-              backgroundColor: pillBgColor,
-              boxShadow: isFrosted
-                ? `0 12px 30px -8px rgba(0,0,0,0.28), 0 0 22px -6px rgba(${accentRgb}, 0.28), inset 0 1px 0 rgba(255,255,255,0.65), inset 0 0 0 1px rgba(0,0,0,0.10)`
-                : `0 12px 30px -8px rgba(0,0,0,0.85), 0 0 22px -6px rgba(${accentRgb}, 0.32), inset 0 1px 0 rgba(255,255,255,0.12), inset 0 0 0 1px rgba(255,255,255,0.08)`,
-            }}
-            className={`pointer-events-none mt-2 w-[420px] max-w-[92vw] px-4 py-2 rounded-2xl ${pillBlurClass} text-center overflow-hidden`}
-          >
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                key={`pin-${activeLine.time_ms}-${activeLine.text}`}
-                initial={{ opacity: 0, y: 6, filter: BLUR.icon }}
-                animate={{ opacity: 1, y: 0, filter: BLUR.none }}
-                exit={{
-                  opacity: 0,
-                  y: -6,
-                  filter: BLUR.icon,
-                  transition: TRANSITION.swap,
-                }}
-                transition={TRANSITION.swap}
-                className="space-y-0.5"
-              >
-                <p
-                  className={`truncate text-[12px] font-bold tracking-[-0.01em] leading-snug ${primaryTextCls}`}
-                  style={{
-                    textShadow: beatGlowTextShadow,
-                  }}
-                >
-                  {activeLine.text}
-                </p>
-                {nextLine && (
-                  <p
-                    className={`truncate text-[10.5px] font-medium leading-tight ${
-                      isFrosted ? "text-zinc-600/85" : "text-zinc-400/75"
-                    }`}
-                  >
-                    {nextLine.text}
-                  </p>
-                )}
-              </motion.div>
-            </AnimatePresence>
-          </motion.div>
-        )}
-      </AnimatePresence>
     </div>
   );
 };

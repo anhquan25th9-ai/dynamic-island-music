@@ -436,6 +436,11 @@ class WebAudioPlayer {
   hasAudioLoaded(): boolean {
     return this.hasSource;
   }
+
+  getCurrentTimeMs(): number {
+    if (!this.hasSource || !Number.isFinite(this.audio.currentTime)) return 0;
+    return Math.max(0, Math.floor(this.audio.currentTime * 1000));
+  }
 }
 
 export const webAudioPlayer = new WebAudioPlayer();
